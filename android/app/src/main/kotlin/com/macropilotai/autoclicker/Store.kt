@@ -1,0 +1,77 @@
+package com.macropilotai.autoclicker
+
+import android.content.Context
+import android.graphics.Bitmap
+import com.macropilotai.autoclicker.engine.Account
+import com.macropilotai.autoclicker.engine.Scenario
+import com.macropilotai.autoclicker.engine.mapObjects
+import com.macropilotai.autoclicker.engine.newId
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+class Store(context: Context) {
+    val prefs = context.getSharedPreferences("macro", Context.MODE_PRIVATE)
+    private val scenarios = File(context.filesDir, "scenarios").apply { mkdirs() }
+    private val images = File(context.filesDir, "images").apply { mkdirs() }
+    private val reportDir = File(context.filesDir, "reports").apply { mkdirs() }
+
+    private fun read(f: File) = runCatching { JSONObject(f.readText()) }.getOrNull()
+
+    fun list(): List<Scenario> = scenarios.listFiles().orEmpty()
+        .mapNotNull { f -> read(f)?.let { Scenario.from(it) } }.sortedBy { it.name.lowercase() }
+
+    fun load(id: String): Scenario? = read(File(scenarios, "$id.json"))?.let { Scenario.from(it) }
+
+    fun save(s: Scenario) {
+        // Write to a temporary file first: a killed process must not leave half a scenario.
+        val tmp = File(scenarios, "${s.id}.tmp")
+        tmp.writeText(s.toJson().toString())
+        tmp.renameTo(File(scenarios, "${s.id}.json"))
+    }
+
+    fun delete(id: String) {
+        File(scenarios, "$id.json").delete()
+    }
+
+    fun selected(): Scenario? = load(prefs.getString("selected", "") ?: "") ?: list().firstOrNull()
+
+    fun accounts(): List<Account> = runCatching {
+        JSONArray(prefs.getString("accounts", "[]")).mapObjects { Account(it.optString("login"), it.optString("password")) }
+    }.getOrDefault(emptyList()).filter { it.login.isNotEmpty() }
+
+    private fun png(prefix: String, bitmap: Bitmap): String {
+        val f = File(images, "${prefix}_${newId()}.png")
+        f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return f.absolutePath
+    }
+
+    fun template(bitmap: Bitmap) = png("tpl", bitmap)
+
+    /** The screen size is kept in the name so the editor can convert picture pixels to screen pixels. */
+    fun shot(bitmap: Bitmap, screenW: Int, screenH: Int) =
+        png("shot_${System.currentTimeMillis()}_${screenW}x$screenH", bitmap)
+
+    fun errorShot(bitmap: Bitmap, screenW: Int, screenH: Int) =
+        png("err_${System.currentTimeMillis()}_${screenW}x$screenH", bitmap)
+
+    fun shots(): List<String> = images.listFiles().orEmpty().filter { !it.name.startsWith("tpl_") }
+        .sortedByDescending { it.lastModified() }.map { it.absolutePath }
+
+    fun saveReport(id: String, report: JSONObject) = File(reportDir, "$id.json").writeText(report.toString())
+
+    fun reports(): List<String> = reportDir.listFiles().orEmpty().sortedByDescending { it.name }.map { it.readText() }
+
+    /** Keeps storage small on weak phones. */
+    fun cleanup() {
+        reportDir.listFiles().orEmpty().sortedByDescending { it.name }.drop(30).forEach { it.delete() }
+        val files = images.listFiles().orEmpty().sortedByDescending { it.lastModified() }
+        files.filter { it.name.startsWith("shot_") }.drop(30).forEach { it.delete() }
+        files.filter { it.name.startsWith("err_") }.drop(20).forEach { it.delete() }
+        val used = scenarios.listFiles().orEmpty().joinToString { it.readText().replace("\\/", "/") }
+        // Fresh templates may belong to an edit that is not saved yet.
+        val old = System.currentTimeMillis() - 24 * 3600_000L
+        files.filter { it.name.startsWith("tpl_") && it.lastModified() < old && !used.contains(it.name) }
+            .forEach { it.delete() }
+    }
+}

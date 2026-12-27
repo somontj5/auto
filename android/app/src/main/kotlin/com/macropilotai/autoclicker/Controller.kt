@@ -1,0 +1,284 @@
+package com.macropilotai.autoclicker
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.PowerManager
+import android.os.SystemClock
+import android.widget.Toast
+import com.macropilotai.autoclicker.engine.Account
+import com.macropilotai.autoclicker.engine.AccountResult
+import com.macropilotai.autoclicker.engine.Review
+import com.macropilotai.autoclicker.engine.Runner
+import com.macropilotai.autoclicker.engine.Scenario
+import com.macropilotai.autoclicker.engine.Step
+import com.macropilotai.autoclicker.engine.Stopped
+import com.macropilotai.autoclicker.engine.Stroke
+import com.macropilotai.autoclicker.engine.Target
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.min
+
+/** Running and recording of scenarios. */
+@SuppressLint("StaticFieldLeak") // only the application context is kept
+object Controller {
+    private lateinit var context: Context
+    lateinit var store: Store
+        private set
+
+    @Volatile
+    private var phone: Phone? = null
+
+    @Volatile
+    var running = false
+        private set
+
+    var recording = false
+        private set
+    var smart = true
+    private var teach = false
+    private val recorded = ArrayList<Step>()
+    private var lastStepAt = 0L
+    private var current = Account("", "")
+    private val answers = LinkedBlockingQueue<Review>()
+
+    fun init(c: Context) {
+        context = c.applicationContext
+        store = Store(context)
+    }
+
+    private fun overlay() = MacroService.instance?.overlay
+
+    private fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()
+
+    private fun missing(): String = when {
+        MacroService.instance == null -> "Включите службу MacroPilot в спец. возможностях"
+        CaptureService.instance == null -> "Разрешите захват экрана в приложении"
+        else -> ""
+    }
+
+    /** Returns an error text, or an empty string when started. */
+    fun start(): String {
+        val error = missing()
+        if (error.isNotEmpty()) return error
+        if (running || recording) return "Уже идёт запуск или запись"
+        val scenario = store.selected() ?: return "Нет сценария"
+        if (scenario.steps.isEmpty()) return "В сценарии нет шагов"
+        var accounts = store.accounts().ifEmpty { listOf(Account("", "")) }
+        if (store.prefs.getBoolean("skipDone", false)) {
+            val done = doneToday(scenario.id)
+            accounts = accounts.filter { it.login.isEmpty() || it.login !in done }
+            if (accounts.isEmpty()) return "Все аккаунты сегодня уже собраны"
+        }
+        val service = MacroService.instance!!
+        val device = Phone(service, store)
+        phone = device
+        running = true
+        overlay()?.showRunning()
+        thread { run(device, scenario, accounts) }
+        return ""
+    }
+
+    private fun day(time: Long) = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(time))
+
+    private fun doneToday(scenarioId: String): Set<String> {
+        val today = day(System.currentTimeMillis())
+        return store.reports().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }
+            .filter { it.optString("scenarioId") == scenarioId && day(it.optLong("time")) == today }
+            .flatMap { r ->
+                val a = r.getJSONArray("results")
+                (0 until a.length()).map { a.getJSONObject(it) }
+                    .filter { it.optString("status") == "success" }.map { it.optString("login") }
+            }.toSet()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun run(device: Phone, scenario: Scenario, accounts: List<Account>) {
+        val wake = (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK, "macropilot:run")
+        wake.acquire(12 * 3600_000L)
+        val time = System.currentTimeMillis()
+        val results = accounts.map { AccountResult(it.login, "pending") }.toMutableList()
+        fun save() {
+            val list = JSONArray()
+            results.forEach {
+                list.put(JSONObject().put("login", it.login).put("status", it.status).put("reason", it.reason)
+                    .put("coinsBefore", it.coinsBefore).put("coinsAfter", it.coinsAfter).put("screenshot", it.screenshot))
+            }
+            store.saveReport(time.toString(), JSONObject().put("time", time).put("scenarioId", scenario.id)
+                .put("scenario", scenario.name).put("results", list))
+        }
+        var message = "Готово"
+        try {
+            val runner = Runner(device, scenario) { store.save(it) }
+            save()
+            accounts.forEachIndexed { i, account ->
+                current = account
+                results[i] = runner.runAccount(account)
+                save()
+            }
+            message = "Готово: успешно ${results.count { it.status == "success" }} из ${results.size}"
+        } catch (_: Stopped) {
+            message = "Остановлено"
+        } catch (e: Exception) {
+            message = "Ошибка: ${e.message}"
+        } finally {
+            if (wake.isHeld) wake.release()
+            store.cleanup()
+            MacroService.instance?.mainExecutorCompat {
+                running = false
+                phone = null
+                overlay()?.showIdle()
+                toast(message)
+            }
+        }
+    }
+
+    private fun MacroService.mainExecutorCompat(block: () -> Unit) {
+        android.os.Handler(mainLooper).post(block)
+    }
+
+    fun stop() {
+        phone?.cancel()
+        if (running) answers.offer(Review.Skip)
+        if (recording && teach) finishRecording()
+    }
+
+    /** Called on the run thread; waits for the person to press a button. */
+    fun review(problem: String): Review {
+        answers.clear()
+        val service = MacroService.instance ?: return Review.Fail(problem)
+        android.os.Handler(service.mainLooper).post { service.overlay?.showReview(problem) }
+        val minutes = store.prefs.getInt("askMinutes", 10).toLong()
+        val answer = answers.poll(minutes, TimeUnit.MINUTES) ?: Review.Fail("Нет ответа человека: $problem")
+        android.os.Handler(service.mainLooper).post { if (running) service.overlay?.showRunning() }
+        return answer
+    }
+
+    fun answer(review: Review) {
+        answers.offer(review)
+    }
+
+    fun startRecording(teachMode: Boolean) {
+        val error = missing()
+        if (error.isNotEmpty()) return toast(error)
+        if (!teachMode && running) return toast("Сначала остановите запуск")
+        if (!teachMode && store.selected() == null) return toast("Сначала создайте сценарий")
+        teach = teachMode
+        recording = true
+        recorded.clear()
+        lastStepAt = SystemClock.elapsedRealtime()
+        if (!teachMode) current = store.accounts().firstOrNull() ?: Account("", "")
+        overlay()?.showRecorder()
+    }
+
+    fun finishRecording() {
+        if (!recording) return
+        recording = false
+        val steps = recorded.toList()
+        recorded.clear()
+        if (teach) {
+            overlay()?.showRunning()
+            answers.offer(Review.Taught(steps))
+            return
+        }
+        overlay()?.showIdle()
+        val s = store.selected() ?: return
+        val reset = store.prefs.getString("recordSection", "steps") == "reset"
+        val list = (if (reset) s.resetSteps else s.steps).toMutableList()
+        val at = store.prefs.getInt("recordAt", -1)
+        list.addAll(if (at in 0..list.size) at else list.size, steps)
+        store.save(if (reset) s.copy(resetSteps = list) else s.copy(steps = list))
+        store.prefs.edit().putInt("recordAt", -1).putString("recordSection", "steps").apply()
+        toast("Записано шагов: ${steps.size}")
+    }
+
+    private fun elapsed(): Int {
+        val now = SystemClock.elapsedRealtime()
+        val gap = min(10_000L, now - lastStepAt).toInt()
+        lastStepAt = now
+        return gap
+    }
+
+    private fun add(step: Step) {
+        recorded.add(step)
+        overlay()?.status("Шаг ${recorded.size}: ${step.title}")
+    }
+
+    /** Stores a finished gesture and then repeats it in the game under the recording layer. */
+    fun recordStep(strokes: List<Stroke>) {
+        val service = MacroService.instance ?: return
+        val screen = CaptureService.screenSize(context)
+        val first = strokes.firstOrNull()?.points?.firstOrNull() ?: return
+        val isTap = strokes.size == 1 && strokes[0].points.last()[2] < 500 &&
+            strokes[0].points.all { abs(it[0] - first[0]) < 30 && abs(it[1] - first[1]) < 30 }
+        val gap = elapsed()
+        var target: Target? = null
+        if (isTap && smart) {
+            val element = service.elementAt(first[0], first[1])
+            val bounds = element?.let { service.findElement(it.first, it.second, it.third) }
+            target = if (element != null && bounds != null && bounds.width() < screen.x / 2) {
+                Target("element", nodeId = element.first, nodeText = element.second, nodeDesc = element.third,
+                    rect = intArrayOf(bounds.left, bounds.top, bounds.width(), bounds.height()))
+            } else {
+                // The picture is taken before the tap reaches the game.
+                CaptureService.instance?.frame()?.let { buttonPicture(it, first[0], first[1], screen.x) }
+                    ?.let { Target("image", image = store.template(it.first), rect = it.second) }
+            }
+        }
+        add(Step(name = if (isTap) "Нажатие" else "Жест", target = target, strokes = strokes,
+            screen = intArrayOf(screen.x, screen.y), delayMs = if (target == null) gap else 0, retap = target != null))
+        val overlay = service.overlay
+        overlay?.passThrough(true)
+        thread {
+            SystemClock.sleep(80)
+            service.perform(strokes)
+            android.os.Handler(service.mainLooper).post { overlay?.passThrough(false) }
+        }
+    }
+
+    fun recordVariable(variable: String) {
+        val value = if (variable == "{login}") current.login else current.password
+        add(Step(type = "text", name = if (variable == "{login}") "Ввод логина" else "Ввод пароля", value = variable))
+        lastStepAt = SystemClock.elapsedRealtime()
+        if (value.isNotEmpty()) thread { Phone(MacroService.instance ?: return@thread, store).typeText(value) }
+    }
+
+    fun recordPause() {
+        add(Step(type = "wait", name = "Пауза 3 с", delayMs = 3000))
+        lastStepAt = SystemClock.elapsedRealtime()
+    }
+
+    fun recordArea(area: IntArray, coins: Boolean) {
+        val screen = CaptureService.screenSize(context)
+        elapsed()
+        if (coins) {
+            val had = recorded.any { it.type == "coinsBefore" } ||
+                store.selected()?.steps?.any { it.type == "coinsBefore" } == true
+            add(Step(type = if (had) "coinsAfter" else "coinsBefore",
+                name = if (had) "Монеты после" else "Монеты до", region = area,
+                screen = intArrayOf(screen.x, screen.y)))
+            return
+        }
+        val frame = CaptureService.instance?.frame() ?: return
+        val scale = frame.width.toDouble() / screen.x
+        val l = (area[0] * scale).toInt().coerceIn(0, frame.width - 8)
+        val t = (area[1] * scale).toInt().coerceIn(0, frame.height - 8)
+        val crop = android.graphics.Bitmap.createBitmap(frame, l, t,
+            (area[2] * scale).toInt().coerceIn(8, frame.width - l), (area[3] * scale).toInt().coerceIn(8, frame.height - t))
+        add(Step(type = "waitFor", name = "Ждать кнопку", target = Target("image", image = store.template(crop), rect = area)))
+    }
+
+    fun snapshot() {
+        val frame = CaptureService.instance?.frame() ?: return toast("Разрешите захват экрана в приложении")
+        val screen = CaptureService.screenSize(context)
+        store.shot(frame, screen.x, screen.y)
+        toast("Снимок сохранён")
+    }
+}

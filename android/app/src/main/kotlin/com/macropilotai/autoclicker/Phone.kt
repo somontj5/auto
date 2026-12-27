@@ -1,0 +1,208 @@
+package com.macropilotai.autoclicker
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Rect
+import android.os.SystemClock
+import android.util.Base64
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.macropilotai.autoclicker.engine.AiAction
+import com.macropilotai.autoclicker.engine.Device
+import com.macropilotai.autoclicker.engine.Found
+import com.macropilotai.autoclicker.engine.Gray
+import com.macropilotai.autoclicker.engine.Matcher
+import com.macropilotai.autoclicker.engine.Review
+import com.macropilotai.autoclicker.engine.Stroke
+import com.macropilotai.autoclicker.engine.Target
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.TimeUnit
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+fun Bitmap.gray(): Gray {
+    val px = IntArray(width * height)
+    getPixels(px, 0, width, 0, 0, width, height)
+    for (i in px.indices) {
+        val c = px[i]
+        px[i] = (((c shr 16) and 255) * 77 + ((c shr 8) and 255) * 150 + (c and 255) * 29) shr 8
+    }
+    return Gray(width, height, px)
+}
+
+/** A square around the point, used as the picture of a button. Null when the area is flat. */
+fun buttonPicture(frame: Bitmap, x: Int, y: Int, screenW: Int): Pair<Bitmap, IntArray>? {
+    val scale = frame.width.toDouble() / screenW
+    val r = max(8, (min(frame.width, frame.height) * 0.06).toInt())
+    val l = ((x * scale).toInt() - r).coerceIn(0, max(0, frame.width - 2 * r))
+    val t = ((y * scale).toInt() - r).coerceIn(0, max(0, frame.height - 2 * r))
+    val crop = Bitmap.createBitmap(frame, l, t, min(2 * r, frame.width - l), min(2 * r, frame.height - t))
+    if (crop.gray().contrast() < 12) return null
+    val rect = intArrayOf((l / scale).roundToInt(), (t / scale).roundToInt(),
+        (crop.width / scale).roundToInt(), (crop.height / scale).roundToInt())
+    return crop to rect
+}
+
+class Phone(private val service: MacroService, private val store: Store) : Device {
+    @Volatile
+    private var stop = false
+    private var gray: Gray? = null
+    private var grayOf: Bitmap? = null
+    private val templates = HashMap<String, Gray?>()
+    private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+
+    fun cancel() {
+        stop = true
+    }
+
+    override val stopped get() = stop
+    override fun now() = SystemClock.elapsedRealtime()
+
+    override fun sleep(ms: Long) {
+        val until = now() + ms
+        while (!stop && now() < until) SystemClock.sleep(min(100L, until - now()))
+    }
+
+    private fun frame(): Bitmap? = CaptureService.instance?.frame()
+
+    override fun refresh() {
+        val f = frame()
+        if (f !== grayOf) {
+            grayOf = f
+            gray = null
+        }
+    }
+
+    private fun screen() = CaptureService.screenSize(service)
+    override fun screenSize(): IntArray = screen().let { intArrayOf(it.x, it.y) }
+
+    private fun ocr(bitmap: Bitmap): Text? = runCatching {
+        Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)), 10, TimeUnit.SECONDS)
+    }.getOrNull()
+
+    private fun offset(target: Target, found: Rect): Found {
+        val r = target.rect ?: return Found()
+        return Found(found.centerX() - (r[0] + r[2] / 2), found.centerY() - (r[1] + r[3] / 2))
+    }
+
+    override fun locate(target: Target): Found? {
+        if (target.mode == "element") {
+            return service.findElement(target.nodeId, target.nodeText, target.nodeDesc)?.let { offset(target, it) }
+        }
+        val frame = grayOf ?: frame()?.also { grayOf = it } ?: return null
+        val scale = frame.width.toDouble() / screen().x
+        if (target.mode == "text") {
+            val line = ocr(frame)?.textBlocks?.flatMap { it.lines }
+                ?.firstOrNull { it.text.contains(target.text, true) } ?: return null
+            val b = line.boundingBox ?: return null
+            return offset(target, Rect((b.left / scale).toInt(), (b.top / scale).toInt(),
+                (b.right / scale).toInt(), (b.bottom / scale).toInt()))
+        }
+        val tpl = templates.getOrPut(target.image) { BitmapFactory.decodeFile(target.image)?.gray() } ?: return null
+        val img = gray ?: frame.gray().also { gray = it }
+        val r = target.rect ?: intArrayOf(0, 0, 0, 0)
+        val m = Matcher.find(img, tpl, (r[0] * scale).roundToInt(), (r[1] * scale).roundToInt(),
+            target.threshold, target.anywhere || target.rect == null) ?: return null
+        if (target.rect == null) return Found()
+        return Found((m.x / scale).roundToInt() - r[0], (m.y / scale).roundToInt() - r[1])
+    }
+
+    override fun gesture(strokes: List<Stroke>, screen: IntArray?, shift: Found) {
+        if (stop) return
+        val now = screen()
+        val sx = if (screen != null) now.x.toDouble() / screen[0] else 1.0
+        val sy = if (screen != null) now.y.toDouble() / screen[1] else 1.0
+        service.perform(strokes.map { s ->
+            Stroke(s.points.map {
+                intArrayOf((it[0] * sx).roundToInt() + shift.dx, (it[1] * sy).roundToInt() + shift.dy, it[2])
+            })
+        })
+    }
+
+    override fun typeText(text: String) = Keyboard.instance?.type(text) == true || service.setFocusedText(text)
+    override fun key(name: String) = service.key(name)
+
+    override fun launch(pkg: String) {
+        service.packageManager.getLaunchIntentForPackage(pkg)?.let {
+            service.startActivity(it.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    override fun readText(region: IntArray, screen: IntArray?): String {
+        val frame = frame() ?: return ""
+        val scale = frame.width.toDouble() / (screen?.get(0) ?: screen().x)
+        val l = (region[0] * scale).toInt().coerceIn(0, frame.width - 1)
+        val t = (region[1] * scale).toInt().coerceIn(0, frame.height - 1)
+        val w = (region[2] * scale).toInt().coerceIn(1, frame.width - l)
+        val h = (region[3] * scale).toInt().coerceIn(1, frame.height - t)
+        val crop = Bitmap.createBitmap(frame, l, t, w, h)
+        // Small digits are recognised much better when enlarged.
+        return ocr(Bitmap.createScaledBitmap(crop, max(32, w * 3), max(32, h * 3), true))?.text ?: ""
+    }
+
+    override val aiAvailable get() = !store.prefs.getString("geminiKey", "").isNullOrBlank()
+
+    override fun askAi(goal: String, target: Target?): AiAction? = runCatching { request(goal, target) }
+        .getOrElse { AiAction("fail", reason = "Ошибка Gemini: ${it.message}".take(150)) }
+
+    private fun picture(bitmap: Bitmap): JSONObject {
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 70, out)
+        return JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg")
+            .put("data", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)))
+    }
+
+    private fun request(goal: String, target: Target?): AiAction {
+        val frame = frame() ?: return AiAction("fail", reason = "Нет изображения экрана")
+        val hint = store.prefs.getString("aiHint", "") ?: ""
+        val prompt = "Ты управляешь Android-игрой через автокликер. Сценарий застрял на шаге «$goal». $hint\n" +
+            "Первая картинка — экран сейчас." +
+            (if (target?.mode == "image") " Вторая — кнопка, которую ждёт сценарий." else "") +
+            " Выбери ОДНО действие, чтобы вернуться к сценарию: закрыть рекламу или окно, подождать загрузку и т.п. " +
+            "Запрещено покупать, тратить, удалять и менять настройки аккаунта. Ответь только JSON: " +
+            "{\"action\":\"tap|swipe|back|wait|fail\",\"x\":0,\"y\":0,\"x2\":0,\"y2\":0,\"reason\":\"кратко\"}. " +
+            "Координаты от 0 до 1000 по ширине и высоте первой картинки."
+        val parts = JSONArray().put(JSONObject().put("text", prompt)).put(picture(frame))
+        if (target?.mode == "image") BitmapFactory.decodeFile(target.image)?.let { parts.put(picture(it)) }
+        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+        val model = store.prefs.getString("geminiModel", "gemini-3.5-flash-lite")
+        val c = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+            .openConnection() as HttpURLConnection
+        c.connectTimeout = 15_000
+        c.readTimeout = 45_000
+        c.requestMethod = "POST"
+        c.doOutput = true
+        c.setRequestProperty("Content-Type", "application/json")
+        c.setRequestProperty("x-goog-api-key", store.prefs.getString("geminiKey", "")!!.trim())
+        c.outputStream.use { it.write(body.toString().toByteArray()) }
+        if (c.responseCode != 200) return AiAction("fail", reason = "Gemini: код ${c.responseCode}")
+        val reply = JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("candidates")
+            .getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+        val o = JSONObject(reply.substring(reply.indexOf('{'), reply.lastIndexOf('}') + 1))
+        val s = screen()
+        fun x(k: String) = (o.optDouble(k, 0.0) / 1000 * s.x).toInt().coerceIn(0, s.x - 1)
+        fun y(k: String) = (o.optDouble(k, 0.0) / 1000 * s.y).toInt().coerceIn(0, s.y - 1)
+        return AiAction(o.optString("action", "fail"), x("x"), y("y"), x("x2"), y("y2"), o.optString("reason"))
+    }
+
+    override fun landmark(x: Int, y: Int): Target {
+        val picture = frame()?.let { buttonPicture(it, x, y, screen().x) } ?: return Target()
+        return Target("image", image = store.template(picture.first), rect = picture.second)
+    }
+
+    override fun review(problem: String): Review = Controller.review(problem)
+    override fun status(text: String) {
+        service.overlay?.status(text)
+    }
+
+    override fun errorShot(): String = frame()?.let { store.errorShot(it, screen().x, screen().y) } ?: ""
+}

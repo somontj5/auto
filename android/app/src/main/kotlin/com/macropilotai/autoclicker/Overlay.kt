@@ -1,0 +1,287 @@
+package com.macropilotai.autoclicker
+
+import android.annotation.SuppressLint
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.macropilotai.autoclicker.engine.Review
+import com.macropilotai.autoclicker.engine.Stroke
+import kotlin.math.abs
+import kotlin.math.min
+
+/** Floating panel, status line and recording layer. All calls except status() are on the main thread. */
+class Overlay(private val service: MacroService) {
+    private val manager = service.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager
+    private val main = Handler(Looper.getMainLooper())
+    private var panel: View? = null
+    private var recorder: RecordView? = null
+    private var statusView: TextView? = null
+    private var panelY = 200
+
+    private fun params(w: Int, h: Int, flags: Int = 0) = WindowManager.LayoutParams(
+        w, h, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or flags,
+        PixelFormat.TRANSLUCENT
+    )
+
+    private fun drop(view: View?) {
+        if (view != null) runCatching { manager.removeView(view) }
+    }
+
+    fun remove() {
+        drop(panel)
+        drop(recorder)
+        drop(statusView)
+        panel = null
+        recorder = null
+        statusView = null
+    }
+
+    private fun button(text: String, action: () -> Unit) = Button(service).apply {
+        this.text = text
+        textSize = 11f
+        isAllCaps = false
+        minHeight = 0
+        minimumHeight = 0
+        setPadding(12, 10, 12, 10)
+        setOnClickListener { action() }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun show(vararg children: View) {
+        drop(panel)
+        val box = LinearLayout(service).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xCC202124.toInt())
+        }
+        val p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
+        p.gravity = Gravity.TOP or Gravity.END
+        p.y = panelY
+        // The handle moves the panel away from game buttons.
+        val handle = TextView(service).apply {
+            text = "≡ тащить"
+            textSize = 10f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(8, 8, 8, 8)
+        }
+        var startY = 0f
+        var from = 0
+        handle.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_DOWN) {
+                startY = e.rawY
+                from = p.y
+            } else if (e.action == MotionEvent.ACTION_MOVE) {
+                p.y = (from + e.rawY - startY).toInt()
+                panelY = p.y
+                runCatching { manager.updateViewLayout(box, p) }
+            }
+            true
+        }
+        box.addView(handle)
+        children.forEach { box.addView(it) }
+        manager.addView(box, p)
+        panel = box
+    }
+
+    fun showIdle() {
+        closeRecorder()
+        status("")
+        show(
+            button("▶ Пуск") { Controller.start().takeIf { it.isNotEmpty() }?.let { status(it) } },
+            button("● Запись") { Controller.startRecording(false) },
+            button("Снимок") { snapshot() },
+            button("✕") { remove() },
+        )
+    }
+
+    private fun snapshot() {
+        panel?.visibility = View.INVISIBLE
+        status("")
+        main.postDelayed({
+            Controller.snapshot()
+            panel?.visibility = View.VISIBLE
+        }, 500)
+    }
+
+    fun showRunning() {
+        closeRecorder()
+        show(button("■ Стоп") { Controller.stop() })
+    }
+
+    fun showReview(problem: String) {
+        closeRecorder()
+        val title = TextView(service).apply {
+            text = problem
+            setTextColor(Color.WHITE)
+            maxWidth = 500
+            setPadding(16, 8, 16, 8)
+        }
+        show(
+            title,
+            button("Повторить") { Controller.answer(Review.Retry) },
+            button("Пропустить шаг") { Controller.answer(Review.Skip) },
+            button("Спросить ИИ") { Controller.answer(Review.AskAi) },
+            button("Показать самому") { Controller.startRecording(true) },
+            button("Ошибка аккаунта") { Controller.answer(Review.Fail("")) },
+            button("■ Стоп") { Controller.stop() },
+        )
+    }
+
+    fun showRecorder() {
+        closeRecorder()
+        val view = RecordView()
+        manager.addView(view, params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT))
+        recorder = view
+        lateinit var smart: Button
+        smart = button(smartLabel()) {
+            Controller.smart = !Controller.smart
+            smart.text = smartLabel()
+        }
+        lateinit var pause: Button
+        pause = button("Пауза записи") {
+            val off = view.visibility == View.VISIBLE
+            view.visibility = if (off) View.GONE else View.VISIBLE
+            pause.text = if (off) "Продолжить" else "Пауза записи"
+        }
+        // The panel is added after the recording layer so that it stays on top.
+        show(
+            button("✓ Готово") { Controller.finishRecording() },
+            button("Логин") { Controller.recordVariable("{login}") },
+            button("Пароль") { Controller.recordVariable("{password}") },
+            button("Ждать кнопку") { view.selectArea(false) },
+            button("Монеты") { view.selectArea(true) },
+            button("Ждать 3с") { Controller.recordPause() },
+            smart,
+            pause,
+        )
+    }
+
+    private fun smartLabel() = if (Controller.smart) "Умно: да" else "Умно: нет"
+
+    private fun closeRecorder() {
+        drop(recorder)
+        recorder = null
+    }
+
+    /** Lets the replayed gesture go through our own windows to the game. */
+    fun passThrough(on: Boolean) {
+        for (view in listOfNotNull(recorder, panel)) {
+            val p = view.layoutParams as? WindowManager.LayoutParams ?: continue
+            p.flags = if (on) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            else p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            runCatching { manager.updateViewLayout(view, p) }
+        }
+    }
+
+    fun status(text: String) {
+        main.post {
+            if (text.isEmpty()) {
+                drop(statusView)
+                statusView = null
+                return@post
+            }
+            val view = statusView ?: TextView(service).apply {
+                textSize = 10f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(0x99000000.toInt())
+                val p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                p.gravity = Gravity.BOTTOM or Gravity.START
+                manager.addView(this, p)
+                statusView = this
+            }
+            view.text = text
+        }
+    }
+
+    private inner class RecordView : View(service) {
+        private val tracks = LinkedHashMap<Int, ArrayList<IntArray>>()
+        private var startedAt = 0L
+        private var area: Boolean? = null
+        private var from = IntArray(2)
+        private var to = IntArray(2)
+        private val paint = Paint().apply {
+            color = Color.YELLOW
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+        }
+
+        fun selectArea(coins: Boolean) {
+            area = coins
+            status(if (coins) "Обведите число монет" else "Обведите кнопку, которую надо ждать")
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val origin = IntArray(2).also { getLocationOnScreen(it) }
+            if (area != null && from != to) {
+                canvas.drawRect((min(from[0], to[0]) - origin[0]).toFloat(), (min(from[1], to[1]) - origin[1]).toFloat(),
+                    (maxOf(from[0], to[0]) - origin[0]).toFloat(), (maxOf(from[1], to[1]) - origin[1]).toFloat(), paint)
+            }
+            canvas.drawRect(2f, 2f, width - 2f, height - 2f, paint)
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            // rawX exists only for the first finger; the others use the same window offset.
+            val ox = e.rawX - e.getX(0)
+            val oy = e.rawY - e.getY(0)
+            if (area != null) {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        from = intArrayOf(e.rawX.toInt(), e.rawY.toInt())
+                        to = from
+                    }
+                    MotionEvent.ACTION_MOVE -> to = intArrayOf(e.rawX.toInt(), e.rawY.toInt())
+                    MotionEvent.ACTION_UP -> {
+                        val coins = area!!
+                        area = null
+                        val rect = intArrayOf(min(from[0], to[0]), min(from[1], to[1]),
+                            abs(to[0] - from[0]), abs(to[1] - from[1]))
+                        to = from
+                        if (rect[2] > 10 && rect[3] > 10) Controller.recordArea(rect, coins)
+                    }
+                }
+                invalidate()
+                return true
+            }
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+                tracks.clear()
+                startedAt = e.eventTime
+            }
+            val time = (e.eventTime - startedAt).toInt()
+            fun add(i: Int, force: Boolean) {
+                val list = tracks.getOrPut(e.getPointerId(i)) { ArrayList() }
+                val x = (e.getX(i) + ox).toInt()
+                val y = (e.getY(i) + oy).toInt()
+                val last = list.lastOrNull()
+                if (force || last == null || abs(x - last[0]) + abs(y - last[1]) > 8 && time - last[2] >= 16) {
+                    list.add(intArrayOf(x, y, time))
+                }
+            }
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> add(e.actionIndex, true)
+                MotionEvent.ACTION_MOVE -> for (i in 0 until e.pointerCount) add(i, false)
+                MotionEvent.ACTION_POINTER_UP -> add(e.actionIndex, true)
+                MotionEvent.ACTION_UP -> {
+                    add(e.actionIndex, true)
+                    Controller.recordStep(tracks.values.map { Stroke(it.toList()) })
+                    tracks.clear()
+                }
+                MotionEvent.ACTION_CANCEL -> tracks.clear()
+            }
+            return true
+        }
+    }
+}

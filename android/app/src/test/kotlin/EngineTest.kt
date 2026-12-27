@@ -1,0 +1,139 @@
+import com.macropilotai.autoclicker.engine.*
+import com.macropilotai.autoclicker.engine.Target
+import org.junit.Assert.*
+import org.junit.Test
+
+private class FakePhone : Device {
+    var time = 0L
+    var coins = 100L
+    var ai = false
+    val visibleAt = HashMap<String, Long>()
+    val taps = ArrayList<Int>()
+    val typed = ArrayList<String>()
+    var onTap: (Int) -> Unit = {}
+    override fun now() = time
+    override fun sleep(ms: Long) { time += ms }
+    override val stopped = false
+    override fun refresh() {}
+    override fun locate(target: Target): Found? =
+        if ((visibleAt[target.text] ?: Long.MAX_VALUE) <= time) Found() else null
+    override fun gesture(strokes: List<Stroke>, screen: IntArray?, shift: Found) {
+        val x = strokes[0].points[0][0]
+        taps.add(x)
+        onTap(x)
+    }
+    override fun typeText(text: String): Boolean { typed.add(text); return true }
+    override fun key(name: String) {}
+    override fun launch(pkg: String) {}
+    override fun readText(region: IntArray, screen: IntArray?) = "%,d".format(java.util.Locale.US, coins)
+    override val aiAvailable get() = ai
+    override fun askAi(goal: String, target: Target?) = AiAction("tap", 9, 9, reason = "закрыть окно")
+    override fun landmark(x: Int, y: Int) = Target("text", text = "cross")
+    override fun screenSize() = intArrayOf(720, 1440)
+    override fun review(problem: String): Review = Review.Fail("человек: $problem")
+    override fun status(text: String) {}
+    override fun errorShot() = ""
+}
+
+private fun text(t: String) = Target("text", text = t)
+private fun tap(x: Int, t: String, retap: Boolean = false, until: Boolean = false) =
+    Step(name = t, target = text(t), strokes = listOf(Stroke.tap(x, 0)), retap = retap, untilNext = until)
+private val region = intArrayOf(0, 0, 10, 10)
+private val before = Step(type = "coinsBefore", region = region)
+private val after = Step(type = "coinsAfter", region = region)
+
+class EngineTest {
+    private val phone = FakePhone()
+    private fun run(s: Scenario, learned: (Scenario) -> Unit = {}) =
+        Runner(phone, s, learned).runAccount(Account("bob", "pw"))
+
+    @Test fun waitsForLateButtonAndCountsCoins() {
+        phone.visibleAt["collect"] = 45_000
+        phone.onTap = { phone.coins += 50 }
+        val r = run(Scenario(steps = listOf(before, tap(1, "collect"), after)))
+        assertEquals("success", r.status)
+        assertEquals(100L, r.coinsBefore)
+        assertEquals(150L, r.coinsAfter)
+        assertTrue(phone.time >= 45_000)
+    }
+
+    @Test fun unchangedCoinsIsFailure() {
+        phone.visibleAt["collect"] = 0
+        assertEquals("failed", run(Scenario(steps = listOf(before, tap(1, "collect"), after))).status)
+    }
+
+    @Test fun timeoutFailsWithReason() {
+        val r = run(Scenario(steps = listOf(tap(1, "never")), timeoutSec = 5))
+        assertEquals("failed", r.status)
+        assertTrue(r.reason.contains("never"))
+    }
+
+    @Test fun popupIsClosedBeforeTheButtonAndCanFail() {
+        phone.visibleAt["play"] = 0
+        phone.visibleAt["ad"] = 0
+        phone.onTap = { if (it == 7) phone.visibleAt.remove("ad") }
+        val ad = Branch(name = "ad", target = text("ad"), steps = listOf(tap(7, "ad")))
+        run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(ad)))
+        assertEquals(listOf(7, 1), phone.taps)
+        phone.visibleAt["bad"] = 0
+        val bad = Branch(name = "bad", target = text("bad"), then = "fail", message = "Неверный пароль")
+        val r = run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(bad)))
+        assertEquals("Неверный пароль", r.reason)
+    }
+
+    @Test fun aiSolutionIsSavedAfterItWorks() {
+        phone.ai = true
+        phone.onTap = { if (it == 9) phone.visibleAt["play"] = phone.time }
+        var saved: Scenario? = null
+        run(Scenario(steps = listOf(tap(1, "play")), timeoutSec = 3)) { saved = it }
+        assertEquals("ai", saved!!.steps[0].branches.single().source)
+    }
+
+    @Test fun lostTapIsRepeated() {
+        phone.visibleAt["a"] = 0
+        phone.onTap = { if (it == 1 && phone.taps.size == 2) phone.visibleAt["b"] = phone.time }
+        run(Scenario(steps = listOf(tap(1, "a", retap = true), tap(2, "b"))))
+        assertEquals(listOf(1, 1, 2), phone.taps)
+    }
+
+    @Test fun tapsUntilNextAppearsEvenAcrossAPause() {
+        phone.visibleAt["a"] = 0
+        phone.onTap = { if (phone.taps.size == 3) phone.visibleAt["b"] = phone.time }
+        run(Scenario(steps = listOf(tap(1, "a", until = true), Step(type = "wait", delayMs = 500), tap(2, "b"))))
+        assertEquals(listOf(1, 1, 1, 2), phone.taps)
+    }
+
+    @Test fun lostCollectTapIsRepeatedWhenCoinsStay() {
+        phone.visibleAt["collect"] = 0
+        phone.onTap = { if (phone.taps.size == 2) phone.coins += 5 }
+        val r = run(Scenario(steps = listOf(before, tap(1, "collect", retap = true), after)))
+        assertEquals("success", r.status)
+        assertEquals(listOf(1, 1), phone.taps)
+    }
+
+    @Test fun variablesAndResetSteps() {
+        phone.visibleAt["exit"] = 0
+        run(Scenario(steps = listOf(Step(type = "text", value = "{login}:{password}")),
+            resetSteps = listOf(tap(5, "missing"), tap(6, "exit"))))
+        assertEquals(listOf("bob:pw"), phone.typed)
+        assertEquals(listOf(6), phone.taps)
+    }
+
+    @Test fun matcherFindsShiftedPatchAndRejectsDimmed() {
+        val rnd = java.util.Random(1)
+        val img = Gray(200, 120, IntArray(200 * 120) { rnd.nextInt(256) })
+        val t = img.crop(120, 60, 24, 24)
+        val m = Matcher.find(img, t, 10, 10, 0.85, true)!!
+        assertEquals(120, m.x)
+        assertEquals(60, m.y)
+        val dim = Gray(img.w, img.h, IntArray(img.px.size) { img.px[it] / 3 })
+        assertNull(Matcher.find(dim, t, 120, 60, 0.85, true))
+    }
+
+    @Test fun coinsAndJson() {
+        assertEquals(59_075_840L, parseCoins("59,075,840"))
+        assertNull(parseCoins("59M"))
+        val s = Scenario(steps = listOf(tap(3, "x").copy(screen = intArrayOf(1, 2))), useAi = false)
+        assertEquals(s.toJson().toString(), Scenario.from(s.toJson()).toJson().toString())
+    }
+}

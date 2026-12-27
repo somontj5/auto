@@ -1,0 +1,153 @@
+package com.macropilotai.autoclicker.engine
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+fun newId(): String = UUID.randomUUID().toString().replace("-", "").take(10)
+
+fun <T> JSONArray?.mapObjects(f: (JSONObject) -> T): List<T> =
+    if (this == null) emptyList() else (0 until length()).map { f(getJSONObject(it)) }
+
+private fun JSONArray?.ints(): IntArray? =
+    if (this == null || length() == 0) null else IntArray(length()) { getInt(it) }
+
+private fun IntArray?.json(): JSONArray? = this?.let { a -> JSONArray().also { j -> a.forEach { j.put(it) } } }
+
+/** "59,075,840" -> 59075840. Abbreviated values such as "59M" are rejected. */
+fun parseCoins(raw: String): Long? {
+    val s = raw.replace('O', '0').replace('o', '0').replace(Regex("[\\s.,'’]"), "")
+    if (s.any { it.isLetter() }) return null
+    val digits = s.filter { it.isDigit() }
+    return if (digits.isEmpty() || digits.length > 18) null else digits.toLong()
+}
+
+data class Target(
+    val mode: String = "point", // point | image | element | text
+    val image: String = "",
+    val rect: IntArray? = null,
+    val nodeId: String = "",
+    val nodeText: String = "",
+    val nodeDesc: String = "",
+    val text: String = "",
+    val threshold: Double = 0.85,
+    val anywhere: Boolean = true,
+) {
+    val visual: Boolean
+        get() = when (mode) {
+            "image" -> image.isNotEmpty()
+            "element" -> nodeId.isNotEmpty() || nodeText.isNotEmpty() || nodeDesc.isNotEmpty()
+            "text" -> text.isNotEmpty()
+            else -> false
+        }
+
+    fun toJson(): JSONObject = JSONObject().put("mode", mode).put("image", image).put("rect", rect.json())
+        .put("nodeId", nodeId).put("nodeText", nodeText).put("nodeDesc", nodeDesc).put("text", text)
+        .put("threshold", threshold).put("anywhere", anywhere)
+
+    companion object {
+        fun from(o: JSONObject?): Target? = o?.let {
+            Target(it.optString("mode", "point"), it.optString("image"), it.optJSONArray("rect").ints(),
+                it.optString("nodeId"), it.optString("nodeText"), it.optString("nodeDesc"), it.optString("text"),
+                it.optDouble("threshold", 0.85), it.optBoolean("anywhere", true))
+        }
+    }
+}
+
+/** points: [x, y, milliseconds from the start of the gesture] in screen pixels. */
+data class Stroke(val points: List<IntArray>) {
+    fun toJson(): JSONArray = JSONArray().also { a -> points.forEach { a.put(it.json()) } }
+
+    companion object {
+        fun tap(x: Int, y: Int, ms: Int = 60) = Stroke(listOf(intArrayOf(x, y, 0), intArrayOf(x, y, ms)))
+        fun from(a: JSONArray) = Stroke((0 until a.length()).map { a.getJSONArray(it).ints()!! })
+    }
+}
+
+data class Step(
+    val id: String = newId(),
+    val type: String = "gesture", // gesture|text|wait|waitFor|back|home|launch|coinsBefore|coinsAfter
+    val name: String = "",
+    val target: Target? = null,
+    val strokes: List<Stroke> = emptyList(),
+    val screen: IntArray? = null,
+    val value: String = "",
+    val delayMs: Int = 0,
+    val timeoutSec: Int = 0,
+    val repeat: Int = 1,
+    val intervalMs: Int = 400,
+    val untilNext: Boolean = false,
+    val retap: Boolean = false,
+    val onTimeout: String = "default", // default|ai|ask|skip|fail
+    val branches: List<Branch> = emptyList(),
+    val region: IntArray? = null,
+) {
+    val title: String get() = name.ifEmpty { type }
+
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("type", type).put("name", name)
+        .put("target", target?.toJson()).put("strokes", JSONArray().also { a -> strokes.forEach { a.put(it.toJson()) } })
+        .put("screen", screen.json()).put("value", value).put("delayMs", delayMs).put("timeoutSec", timeoutSec)
+        .put("repeat", repeat).put("intervalMs", intervalMs).put("untilNext", untilNext).put("retap", retap)
+        .put("onTimeout", onTimeout).put("branches", JSONArray().also { a -> branches.forEach { a.put(it.toJson()) } })
+        .put("region", region.json())
+
+    companion object {
+        fun from(o: JSONObject): Step {
+            val s = o.optJSONArray("strokes")
+            return Step(o.optString("id").ifEmpty { newId() }, o.optString("type", "gesture"), o.optString("name"),
+                Target.from(o.optJSONObject("target")),
+                if (s == null) emptyList() else (0 until s.length()).map { Stroke.from(s.getJSONArray(it)) },
+                o.optJSONArray("screen").ints(), o.optString("value"), o.optInt("delayMs"), o.optInt("timeoutSec"),
+                o.optInt("repeat", 1), o.optInt("intervalMs", 400), o.optBoolean("untilNext"), o.optBoolean("retap"),
+                o.optString("onTimeout", "default"), o.optJSONArray("branches").mapObjects { Branch.from(it) },
+                o.optJSONArray("region").ints())
+        }
+    }
+}
+
+data class Branch(
+    val id: String = newId(),
+    val name: String = "",
+    val target: Target? = null,
+    val steps: List<Step> = emptyList(),
+    val then: String = "continue", // continue|skip|fail|ask
+    val message: String = "",
+    val source: String = "manual", // manual|ai|taught
+) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("target", target?.toJson())
+        .put("steps", JSONArray().also { a -> steps.forEach { a.put(it.toJson()) } })
+        .put("then", then).put("message", message).put("source", source)
+
+    companion object {
+        fun from(o: JSONObject): Branch = Branch(o.optString("id").ifEmpty { newId() }, o.optString("name"),
+            Target.from(o.optJSONObject("target")), o.optJSONArray("steps").mapObjects { Step.from(it) },
+            o.optString("then", "continue"), o.optString("message"), o.optString("source", "manual"))
+    }
+}
+
+data class Scenario(
+    val id: String = newId(),
+    val name: String = "Сценарий",
+    val steps: List<Step> = emptyList(),
+    val resetSteps: List<Step> = emptyList(),
+    val popups: List<Branch> = emptyList(),
+    val onError: String = "next", // ask|next
+    val useAi: Boolean = true,
+    val timeoutSec: Int = 60,
+) {
+    fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name)
+        .put("steps", JSONArray().also { a -> steps.forEach { a.put(it.toJson()) } })
+        .put("resetSteps", JSONArray().also { a -> resetSteps.forEach { a.put(it.toJson()) } })
+        .put("popups", JSONArray().also { a -> popups.forEach { a.put(it.toJson()) } })
+        .put("onError", onError).put("useAi", useAi).put("timeoutSec", timeoutSec)
+
+    companion object {
+        fun from(o: JSONObject): Scenario = Scenario(o.getString("id"), o.optString("name"),
+            o.optJSONArray("steps").mapObjects { Step.from(it) },
+            o.optJSONArray("resetSteps").mapObjects { Step.from(it) },
+            o.optJSONArray("popups").mapObjects { Branch.from(it) },
+            o.optString("onError", "next"), o.optBoolean("useAi", true), o.optInt("timeoutSec", 60))
+    }
+}
+
+data class Account(val login: String, val password: String)

@@ -1,30 +1,30 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:macropilot/main.dart';
+import 'package:macropilot/accounts.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  test('plain range', () {
+    final r = loginRange('qwertybg1', 'qwertybg25');
+    expect(r.length, 25);
+    expect(r.first, 'qwertybg1');
+    expect(r.last, 'qwertybg25');
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+  test('leading zero is kept literally', () {
+    final r = loginRange('qwertybg01', 'qwertybg025');
+    expect(r.length, 25);
+    expect(r[8], 'qwertybg09');
+    expect(r[9], 'qwertybg010');
+    expect(r.last, 'qwertybg025');
+    expect(loginRange('a001', 'a010').last, 'a010');
+  });
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+  test('bad range', () {
+    expect(loginRange('a5', 'b7'), isEmpty);
+    expect(loginRange('a7', 'a5'), isEmpty);
+  });
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  test('lines', () {
+    final r = parseAccountLines('one 1\ntwo:2\nthree\n\n', 'x');
+    expect(r.map((a) => a['password']), ['1', '2', 'x']);
   });
 }

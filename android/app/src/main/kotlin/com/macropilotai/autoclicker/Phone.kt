@@ -57,6 +57,8 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     private var gray: Gray? = null
     private var grayOf: Bitmap? = null
     private val templates = HashMap<String, Gray?>()
+    // A still screen (loading, lag) gives the same frame: do not search it again.
+    private val found = HashMap<Target, Found?>()
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
     fun cancel() {
@@ -78,6 +80,7 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         if (f !== grayOf) {
             grayOf = f
             gray = null
+            found.clear()
         }
     }
 
@@ -94,6 +97,13 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     }
 
     override fun locate(target: Target): Found? {
+        if (target.mode != "element" && grayOf != null && found.containsKey(target)) return found[target]
+        val result = search(target)
+        if (target.mode != "element" && grayOf != null) found[target] = result
+        return result
+    }
+
+    private fun search(target: Target): Found? {
         if (target.mode == "element") {
             return service.findElement(target.nodeId, target.nodeText, target.nodeDesc)?.let { offset(target, it) }
         }
@@ -120,11 +130,16 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         val now = screen()
         val sx = if (screen != null) now.x.toDouble() / screen[0] else 1.0
         val sy = if (screen != null) now.y.toDouble() / screen[1] else 1.0
-        service.perform(strokes.map { s ->
+        val moved = strokes.map { s ->
             Stroke(s.points.map {
                 intArrayOf((it[0] * sx).roundToInt() + shift.dx, (it[1] * sy).roundToInt() + shift.dy, it[2])
             })
-        })
+        }
+        val overlay = service.overlay
+        val covered = overlay?.covers(moved) == true
+        if (covered) overlay?.passThrough(true)
+        service.perform(moved)
+        if (covered) overlay?.passThrough(false)
     }
 
     override fun typeText(text: String) = Keyboard.instance?.type(text) == true || service.setFocusedText(text)

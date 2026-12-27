@@ -1,0 +1,223 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+
+import '../bridge.dart';
+import 'picker.dart';
+import 'step_list.dart';
+
+/// Sets a tap, hold or swipe of the step from a screenshot.
+Future<bool> pickGesture(BuildContext context, Json step) async {
+  final kind = await choose(context, 'Жест', {
+    60: 'Нажатие',
+    1000: 'Долгое нажатие 1 с',
+    500: 'Свайп (проведите по снимку)',
+    3000: 'Свайп с удержанием 3 с (джойстик)',
+  });
+  if (kind == null || !context.mounted) return false;
+  final p = await pickOnShot(context, 'Укажите место');
+  if (p == null) return false;
+  final a = p.point(p.from);
+  final swipe = kind == 500 || kind == 3000;
+  final b = swipe ? p.point(p.to) : a;
+  step['strokes'] = [
+    [
+      [...a, 0],
+      if (kind == 3000) [...b, 200],
+      [...b, kind],
+    ],
+  ];
+  step['screen'] = p.screen;
+  return true;
+}
+
+const targetModes = {
+  'point': 'Не ждать, жать в точку',
+  'image': 'Ждать картинку кнопки',
+  'text': 'Ждать текст (латиница и цифры)',
+  'element': 'Ждать элемент Android',
+};
+
+/// Edits what must be on screen. [owner] is a step or a branch.
+class TargetEditor extends StatelessWidget {
+  const TargetEditor(this.owner, this.changed, {super.key});
+
+  final Json owner;
+  final VoidCallback changed;
+
+  Future<void> pickImage(BuildContext context, Json target) async {
+    final p = await pickOnShot(context, 'Обведите кнопку');
+    if (p == null) return;
+    final r = p.rect;
+    final cut = await Bridge.map('crop', {
+      'path': p.path,
+      'rect': [r.left, r.top, r.width, r.height].map((v) => v.round()).toList(),
+      'screen': p.screen,
+    });
+    target.addAll(cut);
+    changed();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = owner['target'] as Json?;
+    final mode = '${t?['mode'] ?? 'point'}';
+    final image = '${t?['image'] ?? ''}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Choice('Ожидание', mode, targetModes, (v) {
+          owner['target'] = v == 'point' ? null : {...?t, 'mode': v};
+          changed();
+        }),
+        if (t != null && mode == 'image') ...[
+          if (image.isNotEmpty)
+            Image.file(
+              File(image),
+              height: 80,
+              errorBuilder: (_, _, _) => const Text('Картинка удалена'),
+            ),
+          OutlinedButton(
+            onPressed: () => pickImage(context, t),
+            child: const Text('Выбрать кнопку на снимке'),
+          ),
+          SwitchListTile(
+            title: const Text('Искать по всему экрану'),
+            value: t['anywhere'] != false,
+            onChanged: (v) {
+              t['anywhere'] = v;
+              changed();
+            },
+          ),
+          Text(
+            'Точность: ${((t['threshold'] ?? 0.85) as num).toStringAsFixed(2)}',
+          ),
+          Slider(
+            min: 0.6,
+            max: 0.98,
+            value: ((t['threshold'] ?? 0.85) as num).toDouble().clamp(
+              0.6,
+              0.98,
+            ),
+            onChanged: (v) {
+              t['threshold'] = v;
+              changed();
+            },
+          ),
+        ],
+        if (t != null && mode == 'text') Field(t, 'text', 'Текст на кнопке'),
+        if (t != null && mode == 'element') ...[
+          Field(t, 'nodeText', 'Текст элемента'),
+          Field(t, 'nodeId', 'ID элемента'),
+        ],
+      ],
+    );
+  }
+}
+
+class StepPage extends StatefulWidget {
+  const StepPage(this.step, {super.key});
+
+  final Json step;
+
+  @override
+  State<StepPage> createState() => _StepPageState();
+}
+
+class _StepPageState extends State<StepPage> {
+  void changed() => setState(() {});
+
+  Widget toggle(String key, String title) => SwitchListTile(
+    title: Text(title),
+    value: widget.step[key] == true,
+    onChanged: (v) {
+      widget.step[key] = v;
+      changed();
+    },
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.step;
+    final type = '${s['type']}';
+    final waits = type == 'gesture' || type == 'text' || type == 'waitFor';
+    return Scaffold(
+      appBar: AppBar(title: Text(stepTypes[type] ?? type)),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(12),
+          children: [
+            Field(s, 'name', 'Название'),
+            Field(
+              s,
+              'delayMs',
+              type == 'wait' ? 'Пауза, мс' : 'Задержка перед шагом, мс',
+              number: true,
+              fallback: 0,
+            ),
+            if (type == 'text')
+              Field(
+                s,
+                'value',
+                'Текст',
+                hint: '{login} и {password} заменяются данными аккаунта',
+              ),
+            if (type == 'gesture' || type == 'text')
+              OutlinedButton(
+                onPressed: () async {
+                  if (await pickGesture(context, s)) changed();
+                },
+                child: Text(
+                  type == 'text'
+                      ? 'Нажать на поле перед вводом (выбрать)'
+                      : 'Изменить жест',
+                ),
+              ),
+            if (waits) ...[
+              TargetEditor(s, changed),
+              Field(
+                s,
+                'timeoutSec',
+                'Ждать не дольше, сек (0 — как в сценарии)',
+                number: true,
+                fallback: 0,
+              ),
+              Choice(
+                'Если не дождались',
+                '${s['onTimeout'] ?? 'default'}',
+                const {
+                  'default': 'ИИ, иначе как в сценарии',
+                  'ai': 'Спросить ИИ',
+                  'ask': 'Позвать человека',
+                  'skip': 'Пропустить шаг',
+                  'fail': 'Ошибка аккаунта',
+                },
+                (v) {
+                  s['onTimeout'] = v;
+                  changed();
+                },
+              ),
+            ],
+            if (type == 'gesture') ...[
+              Field(s, 'repeat', 'Повторить раз', number: true, fallback: 1),
+              Field(
+                s,
+                'intervalMs',
+                'Интервал повторов, мс',
+                number: true,
+                fallback: 400,
+              ),
+              toggle('untilNext', 'Жать, пока не появится следующая кнопка'),
+              toggle('retap', 'Нажать ещё раз, если ничего не изменилось'),
+            ],
+            if (waits) ...[
+              const Divider(),
+              const Text('Обходные пути этого шага'),
+              BranchList(listOf(s, 'branches'), changed),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -193,9 +193,14 @@ object Controller {
         val reset = store.prefs.getString("recordSection", "steps") == "reset"
         val list = (if (reset) s.resetSteps else s.steps).toMutableList()
         val at = store.prefs.getInt("recordAt", -1)
+        // Old steps are replaced only when something new was really recorded.
+        if (store.prefs.getBoolean("recordReplace", false) && at in 0 until list.size && steps.isNotEmpty()) {
+            list.subList(at, list.size).clear()
+        }
         list.addAll(if (at in 0..list.size) at else list.size, steps)
         store.save(if (reset) s.copy(resetSteps = list) else s.copy(steps = list))
-        store.prefs.edit().putInt("recordAt", -1).putString("recordSection", "steps").apply()
+        store.prefs.edit().putInt("recordAt", -1).putString("recordSection", "steps")
+            .putBoolean("recordReplace", false).apply()
         toast("Записано шагов: ${steps.size}")
     }
 
@@ -218,7 +223,8 @@ object Controller {
         val first = strokes.firstOrNull()?.points?.firstOrNull() ?: return
         val isTap = strokes.size == 1 && strokes[0].points.last()[2] < 500 &&
             strokes[0].points.all { abs(it[0] - first[0]) < 30 && abs(it[1] - first[1]) < 30 }
-        val gap = elapsed()
+        // The pause before the gesture, without the time of the gesture itself.
+        val gap = (elapsed() - strokes.maxOf { it.points.last()[2] }).coerceAtLeast(0)
         var target: Target? = null
         if (isTap && smart) {
             val element = service.elementAt(first[0], first[1])
@@ -259,8 +265,10 @@ object Controller {
         val screen = CaptureService.screenSize(context)
         elapsed()
         if (coins) {
-            val had = recorded.any { it.type == "coinsBefore" } ||
-                store.selected()?.steps?.any { it.type == "coinsBefore" } == true
+            val at = store.prefs.getInt("recordAt", -1)
+            val old = store.selected()?.steps.orEmpty()
+            val kept = if (store.prefs.getBoolean("recordReplace", false) && at >= 0) old.take(at) else old
+            val had = (recorded + kept).any { it.type == "coinsBefore" }
             add(Step(type = if (had) "coinsAfter" else "coinsBefore",
                 name = if (had) "Монеты после" else "Монеты до", region = area,
                 screen = intArrayOf(screen.x, screen.y)))

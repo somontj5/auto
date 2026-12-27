@@ -82,21 +82,25 @@ object Matcher {
         val near = window(img, t, nearX, nearY, 6)
         if (near.score >= threshold) return near
         if (!anywhere) return null
-        val small = img.half()
-        val st = Template(tpl.half())
+        // Button pictures are searched at quarter size first: about 16 times less work on a weak phone.
+        val quarter = tpl.w >= 56 && tpl.h >= 56
+        val factor = if (quarter) 4 else 2
+        val small = if (quarter) img.half().half() else img.half()
+        val st = Template(if (quarter) tpl.half().half() else tpl.half())
+        val keep = if (quarter) 16 else 8
         val top = ArrayList<Match>()
         for (y in 0..small.h - st.g.h) {
             for (x in 0..small.w - st.g.w) {
                 val s = score(small, st, x, y)
-                if (top.size < 8 || s > top.last().score) {
+                if (top.size < keep || s > top.last().score) {
                     var i = top.indexOfFirst { s > it.score }
                     if (i < 0) i = top.size
                     top.add(i, Match(x, y, s))
-                    if (top.size > 8) top.removeAt(8)
+                    if (top.size > keep) top.removeAt(keep)
                 }
             }
         }
-        val best = top.map { window(img, t, it.x * 2, it.y * 2, 2) }.maxByOrNull { it.score }
+        val best = top.map { window(img, t, it.x * factor, it.y * factor, factor) }.maxByOrNull { it.score }
         return best?.takeIf { it.score >= threshold }
     }
 }

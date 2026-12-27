@@ -175,8 +175,23 @@ class Overlay(private val service: MacroService) {
         recorder = null
     }
 
-    /** Lets the replayed gesture go through our own windows to the game. */
+    /** True when the gesture would hit our own panel instead of the game. */
+    fun covers(strokes: List<Stroke>): Boolean {
+        val view = panel ?: return false
+        val at = IntArray(2).also { view.getLocationOnScreen(it) }
+        return strokes.any { s ->
+            s.points.any { it[0] in at[0]..at[0] + view.width && it[1] in at[1]..at[1] + view.height }
+        }
+    }
+
+    /** Lets gestures go through our own windows to the game. */
     fun passThrough(on: Boolean) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { passThrough(on) }
+            // The window manager needs a moment to apply the flag.
+            Thread.sleep(120)
+            return
+        }
         for (view in listOfNotNull(recorder, panel)) {
             val p = view.layoutParams as? WindowManager.LayoutParams ?: continue
             p.flags = if (on) p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -250,7 +265,7 @@ class Overlay(private val service: MacroService) {
                         val rect = intArrayOf(min(from[0], to[0]), min(from[1], to[1]),
                             abs(to[0] - from[0]), abs(to[1] - from[1]))
                         to = from
-                        if (rect[2] > 10 && rect[3] > 10) Controller.recordArea(rect, coins)
+                        if (rect[2] > 10 && rect[3] > 10) postDelayed({ Controller.recordArea(rect, coins) }, 350)
                     }
                 }
                 invalidate()

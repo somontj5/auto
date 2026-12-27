@@ -130,6 +130,20 @@ class EngineTest {
         assertNull(Matcher.find(dim, t, 120, 60, 0.85, true))
     }
 
+    @Test fun matcherFindsButtonSizedPictureAtAnyOffset() {
+        // Blocks and gradients, like game graphics.
+        val rnd = java.util.Random(2)
+        val cells = IntArray(40 * 80) { rnd.nextInt(256) }
+        val img = Gray(360, 720, IntArray(360 * 720) { (cells[(it / 360 / 9) * 40 + it % 360 / 9] + it % 7 * 3) % 256 })
+        for ((x, y) in listOf(201 to 403, 87 to 610, 250 to 30)) {
+            val m = Matcher.find(img, img.crop(x, y, 64, 64), 0, 0, 0.85, true)!!
+            assertEquals(x, m.x)
+            assertEquals(y, m.y)
+        }
+        val absent = Gray(64, 64, IntArray(64 * 64) { rnd.nextInt(256) })
+        assertNull(Matcher.find(img, absent, 0, 0, 0.85, true))
+    }
+
     @Test fun coinsAndJson() {
         assertEquals(59_075_840L, parseCoins("59,075,840"))
         assertNull(parseCoins("59M"))

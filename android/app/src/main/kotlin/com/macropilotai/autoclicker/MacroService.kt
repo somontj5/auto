@@ -58,7 +58,7 @@ class MacroService : AccessibilityService() {
             }, null)
             if (!sent) done.countDown()
         }
-        done.await(ms + 3000, TimeUnit.MILLISECONDS)
+        done.await(ms + 8000, TimeUnit.MILLISECONDS)
         return ok
     }
 
@@ -91,12 +91,17 @@ class MacroService : AccessibilityService() {
         while (i < points.size) {
             val segment = arrayListOf(from)
             while (i < points.size && (segment.size == 1 || points[i][2] - from[2] <= 120)) segment.add(points[i++])
-            val ms = max(20, segment.last()[2] - from[2]).toLong()
+            val ms = (segment.last()[2] - from[2]).coerceIn(20, 59_000).toLong()
             val more = i < points.size
             val p = path(segment)
             val stroke = previous?.continueStroke(p, 0, ms, more)
                 ?: GestureDescription.StrokeDescription(p, 0, ms, more)
-            if (!send(GestureDescription.Builder().addStroke(stroke).build(), ms)) return false
+            if (!send(GestureDescription.Builder().addStroke(stroke).build(), ms)) {
+                // Nothing has moved yet if the first part was refused: it is safe to try again.
+                if (previous != null) return false
+                Thread.sleep(500)
+                if (!send(GestureDescription.Builder().addStroke(stroke).build(), ms)) return false
+            }
             previous = stroke
             from = segment.last()
         }

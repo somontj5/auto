@@ -129,7 +129,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         for (j in i + 1 until steps.size) {
             val s = steps[j]
             if (isFieldTap(steps, j)) return null
-            if (s.target?.visual == true) return s.target
+            if (s.target?.visual == true && !s.soft) return s.target
             if (s.type == "gesture" || s.type == "text") return null
         }
         return null
@@ -172,7 +172,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
 
     private fun runStep(step: Step, next: Target?, inBranch: Boolean) {
         device.status("${account.login}: ${step.title}")
-        if (step.type != "wait") pause(step.delayMs.toLong())
+        if (step.type != "wait" && !step.soft) pause(step.delayMs.toLong())
         if (step.type != "text") field = null
         when (step.type) {
             "gesture" -> gestureStep(step, next, inBranch)
@@ -188,7 +188,10 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
 
     private fun gestureStep(step: Step, next: Target?, inBranch: Boolean) {
         val target = step.target?.takeIf { it.visual }
-        val found = if (target != null) {
+        val found = if (step.soft && target != null) {
+            awaitLoaded(step, target, inBranch)
+            Found()
+        } else if (target != null) {
             await(step, target, inBranch) ?: return
         } else {
             if (!inBranch) {
@@ -201,7 +204,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             if (it > 0) pause(step.intervalMs.toLong())
             device.gesture(step.strokes, step.screen, found)
         }
-        if (target != null && !inBranch) lastTap = step to target
+        if (target != null && !step.soft && !inBranch) lastTap = step to target
         if (next == null) return
         if (step.untilNext) {
             var taps = 0
@@ -212,15 +215,36 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
                 if (!inBranch) interrupts(scenario.popups, HashMap())
                 device.gesture(step.strokes, step.screen, found)
             }
-        } else if (step.retap && target != null) {
+        } else if (step.retap && target != null && !step.soft) {
             val until = device.now() + 10_000
             while (device.now() < until) {
                 pause(500)
                 device.refresh()
                 if (device.locate(next) != null) return
             }
+            // Only the very same button: after a slow loading a similar one may be elsewhere.
             val again = device.locate(target) ?: return
+            if (abs(again.dx - found.dx) > 12 || abs(again.dy - found.dy) > 12) return
             device.gesture(step.strokes, step.screen, again)
+        }
+    }
+
+    /**
+     * For walking and other gestures without a button. Waits until the place looks as it did during
+     * recording, which means loading is over. If it never does, the recorded pause decides.
+     */
+    private fun awaitLoaded(step: Step, target: Target, inBranch: Boolean) {
+        val start = device.now()
+        val until = start + step.delayMs * 3L / 2 + 10_000
+        val runs = HashMap<String, Int>()
+        var seen = 0
+        while (device.now() < until) {
+            check()
+            device.refresh()
+            if (!inBranch && interrupts(step.branches + scenario.popups, runs) != null) continue
+            seen = if (device.locate(target) != null) seen + 1 else 0
+            if (seen >= 2 && device.now() - start >= 1000) return
+            pause(500)
         }
     }
 
@@ -334,7 +358,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             }
             // Something may cover the button: ask the AI once without waiting for the whole timeout.
             if (!inBranch && !earlyAi && scenario.useAi && device.aiAvailable && timeout > 20_000 &&
-                device.now() - start >= 20_000 && (step.onTimeout == "default" || step.onTimeout == "ai")
+                device.now() - start >= max(20_000L, timeout / 3) && (step.onTimeout == "default" || step.onTimeout == "ai")
             ) {
                 earlyAi = true
                 device.status("Спрашиваю ИИ…")
@@ -364,7 +388,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
                     is Review.Taught -> {
                         runSteps(r.steps, true)
                         val first = r.steps.firstOrNull()?.target
-                        if (first?.visual == true) {
+                        if (first?.visual == true && !r.steps.first().soft) {
                             pending = Branch(name = "Показано человеком", target = first, steps = r.steps, source = "taught")
                             learned.add(pending!!)
                         }

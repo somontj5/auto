@@ -252,7 +252,7 @@ object Controller {
 
     private fun elapsed(): Int {
         val now = SystemClock.elapsedRealtime()
-        val gap = min(10_000L, now - lastStepAt).toInt()
+        val gap = min(90_000L, now - lastStepAt).toInt()
         lastStepAt = now
         return gap
     }
@@ -285,8 +285,20 @@ object Controller {
                     ?.let { Target("image", image = store.template(it.first), rect = it.second) }
             }
         }
+        // The first walk after a tap may meet a loading screen: remember how the joystick place looks.
+        var soft = false
+        if (!isTap && !live && smart && recorded.lastOrNull().let { it == null || it.type != "gesture" || it.retap }) {
+            CaptureService.instance?.frame()?.let { buttonPicture(it, first[0], first[1], screen.x) }?.let {
+                target = Target("image", image = store.template(it.first), rect = it.second,
+                    threshold = 0.75, anywhere = false)
+                soft = true
+            }
+        }
+        // A long loading seen while recording makes the step wait longer during runs.
+        val timeoutSec = if (target != null && !soft && gap > 20_000) (gap * 3 / 1000).coerceAtLeast(60) else 0
         val step = Step(name = if (isTap) "Нажатие" else "Жест", target = target, strokes = strokes,
-            screen = intArrayOf(screen.x, screen.y), delayMs = if (target == null) gap else 0, retap = target != null)
+            screen = intArrayOf(screen.x, screen.y), delayMs = if (target == null || soft) gap else 0,
+            retap = target != null && !soft, soft = soft, timeoutSec = timeoutSec)
         if (asOptional && target == null) {
             overlay()?.status("Не сохранено: нажмите на заметный крестик или кнопку")
         } else if (asOptional && target != null) {
@@ -300,7 +312,9 @@ object Controller {
         overlay?.passThrough(true)
         thread {
             SystemClock.sleep(80)
-            service.perform(strokes)
+            runCatching { service.perform(strokes) }
+            // The pause before the next step starts when the game has received this one.
+            lastStepAt = SystemClock.elapsedRealtime()
             android.os.Handler(service.mainLooper).post { overlay?.passThrough(false) }
         }
     }

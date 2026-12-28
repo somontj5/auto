@@ -175,6 +175,8 @@ class _StepPageState extends State<StepPage> {
               ),
             if (waits) ...[
               TargetEditor(s, changed),
+              if (type == 'gesture' && s['target'] != null)
+                toggle('soft', 'Выполнить, даже если картинка не найдена'),
               Field(
                 s,
                 'timeoutSec',

@@ -81,6 +81,8 @@ data class Step(
     val onTimeout: String = "default", // default|ai|ask|skip|fail
     val branches: List<Branch> = emptyList(),
     val region: IntArray? = null,
+    /** The picture only tells that loading is over: the step runs even if it is never found. */
+    val soft: Boolean = false,
 ) {
     val title: String get() = name.ifEmpty { type }
 
@@ -89,7 +91,7 @@ data class Step(
         .put("screen", screen.json()).put("value", value).put("delayMs", delayMs).put("timeoutSec", timeoutSec)
         .put("repeat", repeat).put("intervalMs", intervalMs).put("untilNext", untilNext).put("retap", retap)
         .put("onTimeout", onTimeout).put("branches", JSONArray().also { a -> branches.forEach { a.put(it.toJson()) } })
-        .put("region", region.json())
+        .put("region", region.json()).put("soft", soft)
 
     companion object {
         fun from(o: JSONObject): Step {
@@ -100,7 +102,7 @@ data class Step(
                 o.optJSONArray("screen").ints(), o.optString("value"), o.optInt("delayMs"), o.optInt("timeoutSec"),
                 o.optInt("repeat", 1), o.optInt("intervalMs", 400), o.optBoolean("untilNext"), o.optBoolean("retap"),
                 o.optString("onTimeout", "default"), o.optJSONArray("branches").mapObjects { Branch.from(it) },
-                o.optJSONArray("region").ints())
+                o.optJSONArray("region").ints(), o.optBoolean("soft"))
         }
     }
 }

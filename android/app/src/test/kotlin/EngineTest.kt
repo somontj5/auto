@@ -168,6 +168,26 @@ class EngineTest {
         assertEquals("offer", saved!!.popups.single().name)
     }
 
+    private val walk = Step(name = "walk", target = text("joystick"), soft = true, delayMs = 40_000,
+        strokes = listOf(Stroke.tap(8, 0)))
+
+    @Test fun walkWaitsForTheEndOfLoading() {
+        phone.visibleAt["joystick"] = 55_000
+        var at = 0L
+        phone.onTap = { at = phone.time }
+        run(Scenario(steps = listOf(walk)))
+        assertTrue(at in 55_000..57_000)
+    }
+
+    @Test fun walkStillRunsWhenItsPictureNeverMatches() {
+        var at = 0L
+        phone.onTap = { at = phone.time }
+        val r = run(Scenario(steps = listOf(walk)))
+        assertEquals("unchecked", r.status)
+        assertEquals(listOf(8), phone.taps)
+        assertTrue(at >= 70_000)
+    }
+
     @Test fun coinsAndJson() {
         assertEquals(59_075_840L, parseCoins("59,075,840"))
         assertNull(parseCoins("59M"))

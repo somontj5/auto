@@ -34,6 +34,8 @@ interface Device {
     fun review(problem: String): Review
     fun status(text: String)
     fun errorShot(): String
+    /** Presses a "close" or "skip" button that can be read on the screen. */
+    fun closeButton(): Boolean = false
 }
 
 class FailAccount(message: String) : RuntimeException(message)
@@ -55,12 +57,28 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
     private var after: Long? = null
     private var account = Account("", "")
     private var lastTap: Pair<Step, Target>? = null
+    private var field: Pair<Step, Found>? = null
+    private val added = java.util.concurrent.ConcurrentLinkedQueue<Branch>()
+
+    /** A bypass added by the person while the scenario runs. Safe to call from any thread. */
+    fun addPopup(branch: Branch) {
+        added.add(branch)
+    }
+
+    private fun takeAdded() {
+        while (true) {
+            val branch = added.poll() ?: return
+            scenario = scenario.copy(popups = scenario.popups + branch)
+            onLearned(scenario)
+        }
+    }
 
     fun runAccount(acc: Account): AccountResult {
         account = acc
         before = null
         after = null
         lastTap = null
+        field = null
         var failure = ""
         var shot = ""
         try {
@@ -76,6 +94,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             }, false)
         } catch (_: FailAccount) {
         }
+        takeAdded()
         val checksCoins = scenario.steps.any { it.type == "coinsAfter" }
         val b = before
         val a = after
@@ -100,16 +119,53 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
     }
 
     private fun runSteps(steps: List<Step>, inBranch: Boolean) {
-        steps.forEachIndexed { i, step -> runStep(step, nextVisible(steps, i), inBranch) }
+        steps.forEachIndexed { i, step ->
+            if (isFieldTap(steps, i)) fieldTap(step, inBranch) else runStep(step, nextVisible(steps, i), inBranch)
+        }
     }
 
     /** The next button the scenario will look for; it shows whether the current tap worked. */
     private fun nextVisible(steps: List<Step>, i: Int): Target? {
-        for (s in steps.drop(i + 1)) {
+        for (j in i + 1 until steps.size) {
+            val s = steps[j]
+            if (isFieldTap(steps, j)) return null
             if (s.target?.visual == true) return s.target
             if (s.type == "gesture" || s.type == "text") return null
         }
         return null
+    }
+
+    /** A tap that only opens the field for the following text step. */
+    private fun isFieldTap(steps: List<Step>, i: Int): Boolean {
+        val s = steps[i]
+        val text = steps.getOrNull(i + 1) ?: return false
+        return s.type == "gesture" && s.strokes.size == 1 && s.strokes[0].points.last()[2] < 500 &&
+            text.type == "text" && text.strokes.isEmpty()
+    }
+
+    /**
+     * The picture of a field contains the previous login, so it is awaited only briefly and then
+     * the recorded place is tapped. The text step repeats the tap until the field really opens.
+     */
+    private fun fieldTap(step: Step, inBranch: Boolean) {
+        device.status("${account.login}: ${step.title}")
+        pause(step.delayMs.toLong())
+        // Empty login and password fields look the same, so a field is only looked for at its own place.
+        val target = step.target?.takeIf { it.visual }?.let { if (it.mode == "image") it.copy(anywhere = false) else it }
+        var found: Found? = null
+        val until = device.now() + 3000
+        val runs = HashMap<String, Int>()
+        while (true) {
+            check()
+            device.refresh()
+            if (!inBranch) interrupts(step.branches + scenario.popups, runs)
+            found = target?.let { device.locate(it) }
+            if (target == null || found != null || device.now() >= until) break
+            pause(400)
+        }
+        val at = found ?: Found()
+        device.gesture(step.strokes, step.screen, at)
+        field = step to at
     }
 
     private fun fill(value: String) = value.replace("{login}", account.login).replace("{password}", account.password)
@@ -117,6 +173,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
     private fun runStep(step: Step, next: Target?, inBranch: Boolean) {
         device.status("${account.login}: ${step.title}")
         if (step.type != "wait") pause(step.delayMs.toLong())
+        if (step.type != "text") field = null
         when (step.type) {
             "gesture" -> gestureStep(step, next, inBranch)
             "text" -> textStep(step, inBranch)
@@ -172,13 +229,31 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         if (step.strokes.isNotEmpty()) {
             val found = if (target != null) await(step, target, inBranch) ?: return else Found()
             device.gesture(step.strokes, step.screen, found)
+            field = step to found
             pause(700)
         }
-        for (attempt in 1..3) {
-            if (device.typeText(fill(step.value))) return
+        val timeout = (if (step.timeoutSec > 0) step.timeoutSec else scenario.timeoutSec) * 1000L
+        val until = device.now() + timeout
+        val runs = HashMap<String, Int>()
+        var attempts = 0
+        while (attempts < 3 || (field != null && device.now() < until)) {
+            if (device.typeText(fill(step.value))) {
+                field = null
+                return
+            }
+            attempts++
             pause(1000)
+            val (tap, at) = field ?: continue
+            device.refresh()
+            if (!inBranch) interrupts(scenario.popups, runs)
+            // The window with the field may not be open because the button before it was missed.
+            lastTap?.let { (button, sign) ->
+                if (attempts > 1 && button.retap) device.locate(sign)?.let { device.gesture(button.strokes, button.screen, it) }
+            }
+            device.gesture(tap.strokes, tap.screen, at)
+            pause(800)
         }
-        throw FailAccount("Не удалось ввести текст: выберите клавиатуру MacroPilot")
+        throw FailAccount("Не удалось ввести текст: поле не открылось или не выбрана клавиатура MacroPilot")
     }
 
     private fun waitInterruptible(ms: Long, inBranch: Boolean) {
@@ -186,7 +261,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         val runs = HashMap<String, Int>()
         while (device.now() < until) {
             pause(minOf(1000L, until - device.now()))
-            if (!inBranch && scenario.popups.isNotEmpty()) {
+            if (!inBranch && (scenario.popups.isNotEmpty() || !added.isEmpty())) {
                 device.refresh()
                 interrupts(scenario.popups, runs)
             }
@@ -204,13 +279,19 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         var aiTries = 0
         var pending: Branch? = null
         var popupsDue = 0L
+        val start = device.now()
+        var closeDue = start + 6000
+        var closed = 0
+        var closeGap = 6000L
+        var earlyAi = false
         while (true) {
             check()
             device.refresh()
             if (!inBranch) {
                 // Popups cost a full-screen search each, so weak phones check them once a second.
                 val popups = if (device.now() >= popupsDue) scenario.popups else emptyList()
-                if (popups.isNotEmpty()) popupsDue = device.now() + 1000
+                // The more popups, the rarer the check: the load on the phone stays the same.
+                if (popups.isNotEmpty()) popupsDue = device.now() + max(1000, popups.size * 500)
                 val fired = interrupts(manual + popups, runs)
                 if (fired != null) {
                     if (fired == "skip") return null
@@ -239,6 +320,29 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
                     deadline = device.now() + timeout
                     continue
                 }
+            }
+            if (!inBranch && scenario.autoClose && closed < 3 && device.now() >= closeDue) {
+                // Reading the screen is costly, so it happens less and less often: at 6, 18, 42 s.
+                closeGap *= 2
+                closeDue = device.now() + closeGap
+                if (device.closeButton()) {
+                    closed++
+                    device.status("Закрываю окно")
+                    pause(700)
+                    continue
+                }
+            }
+            // Something may cover the button: ask the AI once without waiting for the whole timeout.
+            if (!inBranch && !earlyAi && scenario.useAi && device.aiAvailable && timeout > 20_000 &&
+                device.now() - start >= 20_000 && (step.onTimeout == "default" || step.onTimeout == "ai")
+            ) {
+                earlyAi = true
+                device.status("Спрашиваю ИИ…")
+                val action = device.askAi("${scenario.name}: ${step.title}", target)
+                if (action != null && action.action == "tap") {
+                    applyAi(action)?.let { pending = it }
+                }
+                continue
             }
             if (device.now() < deadline) {
                 pause(350)
@@ -314,7 +418,9 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
 
     /** Runs the first branch whose sign is on screen; returns its "then", or null if none fired. */
     private fun interrupts(list: List<Branch>, runs: HashMap<String, Int>): String? {
-        for (b in list) {
+        val known = scenario.popups.size
+        takeAdded()
+        for (b in list + scenario.popups.drop(known)) {
             val target = b.target?.takeIf { it.visual } ?: continue
             if ((runs[b.id] ?: 0) >= 5 || device.locate(target) == null) continue
             runs[b.id] = (runs[b.id] ?: 0) + 1

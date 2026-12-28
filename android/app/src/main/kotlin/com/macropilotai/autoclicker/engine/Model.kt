@@ -134,19 +134,21 @@ data class Scenario(
     val onError: String = "next", // ask|next
     val useAi: Boolean = true,
     val timeoutSec: Int = 60,
+    val autoClose: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name)
         .put("steps", JSONArray().also { a -> steps.forEach { a.put(it.toJson()) } })
         .put("resetSteps", JSONArray().also { a -> resetSteps.forEach { a.put(it.toJson()) } })
         .put("popups", JSONArray().also { a -> popups.forEach { a.put(it.toJson()) } })
         .put("onError", onError).put("useAi", useAi).put("timeoutSec", timeoutSec)
+        .put("autoClose", autoClose)
 
     companion object {
         fun from(o: JSONObject): Scenario = Scenario(o.getString("id"), o.optString("name"),
             o.optJSONArray("steps").mapObjects { Step.from(it) },
             o.optJSONArray("resetSteps").mapObjects { Step.from(it) },
             o.optJSONArray("popups").mapObjects { Branch.from(it) },
-            o.optString("onError", "next"), o.optBoolean("useAi", true), o.optInt("timeoutSec", 60))
+            o.optString("onError", "next"), o.optBoolean("useAi", true), o.optInt("timeoutSec", 60), o.optBoolean("autoClose", true))
     }
 }
 

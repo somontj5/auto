@@ -40,6 +40,7 @@ Json newScenario(String name) => {
   'onError': 'next',
   'useAi': true,
   'timeoutSec': 60,
+  'autoClose': true,
 };
 
 /// The list stored under [key], converted in place so that edits are kept.

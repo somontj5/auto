@@ -54,6 +54,26 @@ fun buttonPicture(frame: Bitmap, x: Int, y: Int, screenW: Int): Pair<Bitmap, Int
 class Phone(private val service: MacroService, private val store: Store) : Device {
     @Volatile
     private var stop = false
+
+    // While the person adds a bypass, the run stands still and its timeouts do not count.
+    @Volatile
+    private var pausedAt = 0L
+
+    @Volatile
+    private var pausedTotal = 0L
+
+    fun pause() {
+        if (pausedAt == 0L) pausedAt = SystemClock.elapsedRealtime()
+    }
+
+    fun resume() {
+        if (pausedAt != 0L) pausedTotal += SystemClock.elapsedRealtime() - pausedAt
+        pausedAt = 0L
+    }
+
+    private fun hold() {
+        while (!stop && pausedAt != 0L) SystemClock.sleep(100)
+    }
     private var gray: Gray? = null
     private var grayOf: Bitmap? = null
     private val templates = HashMap<String, Gray?>()
@@ -66,9 +86,10 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     }
 
     override val stopped get() = stop
-    override fun now() = SystemClock.elapsedRealtime()
+    override fun now() = (if (pausedAt != 0L) pausedAt else SystemClock.elapsedRealtime()) - pausedTotal
 
     override fun sleep(ms: Long) {
+        hold()
         val until = now() + ms
         while (!stop && now() < until) SystemClock.sleep(min(100L, until - now()))
     }
@@ -76,6 +97,7 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     private fun frame(): Bitmap? = CaptureService.instance?.frame()
 
     override fun refresh() {
+        hold()
         val f = frame()
         if (f !== grayOf) {
             grayOf = f
@@ -126,6 +148,7 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     }
 
     override fun gesture(strokes: List<Stroke>, screen: IntArray?, shift: Found) {
+        hold()
         if (stop) return
         val now = screen()
         val sx = if (screen != null) now.x.toDouble() / screen[0] else 1.0
@@ -142,7 +165,38 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         if (covered) overlay?.passThrough(false)
     }
 
-    override fun typeText(text: String) = Keyboard.instance?.type(text) == true || service.setFocusedText(text)
+    override fun typeText(text: String): Boolean {
+        hold()
+        val ok = Keyboard.instance?.type(text) == true || service.setFocusedText(text)
+        // Let the field close before the next tap, otherwise the password can land in the login field.
+        if (ok) sleep(600)
+        return ok
+    }
+
+    private val closeWords = listOf("close", "close ad", "skip", "skip ad", "no thanks", "not now", "later", "закрыть", "пропустить")
+
+    override fun closeButton(): Boolean {
+        // Advertisements are often ordinary Android windows with named buttons.
+        var bounds: Rect? = null
+        for (word in listOf("Close", "Close ad", "Close Ad", "Skip", "Закрыть", "Пропустить")) {
+            bounds = service.findElement("", "", word) ?: service.findElement("", word, "")
+            if (bounds != null) break
+        }
+        var x = bounds?.centerX()
+        var y = bounds?.centerY()
+        if (x == null) {
+            // Inside the game everything is a picture; only Latin words can be read from it.
+            val frame = frame() ?: return false
+            val box = ocr(frame)?.textBlocks?.flatMap { it.lines }
+                ?.firstOrNull { it.text.trim().trim('!', '.', '>').trim().lowercase() in closeWords }
+                ?.boundingBox ?: return false
+            val scale = frame.width.toDouble() / screen().x
+            x = (box.centerX() / scale).toInt()
+            y = (box.centerY() / scale).toInt()
+        }
+        gesture(listOf(Stroke.tap(x, y!!)), null, Found())
+        return true
+    }
     override fun key(name: String) = service.key(name)
 
     override fun launch(pkg: String) {

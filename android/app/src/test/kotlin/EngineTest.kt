@@ -22,7 +22,12 @@ private class FakePhone : Device {
         taps.add(x)
         onTap(x)
     }
-    override fun typeText(text: String): Boolean { typed.add(text); return true }
+    var fieldOpensAt = 0L
+    override fun typeText(text: String): Boolean {
+        if (time < fieldOpensAt) return false
+        typed.add(text)
+        return true
+    }
     override fun key(name: String) {}
     override fun launch(pkg: String) {}
     override fun readText(region: IntArray, screen: IntArray?) = "%,d".format(java.util.Locale.US, coins)
@@ -142,6 +147,25 @@ class EngineTest {
         }
         val absent = Gray(64, 64, IntArray(64 * 64) { rnd.nextInt(256) })
         assertNull(Matcher.find(img, absent, 0, 0, 0.85, true))
+    }
+
+    @Test fun fieldWithOldLoginIsTappedByPlaceUntilItOpens() {
+        phone.fieldOpensAt = 9_000
+        val r = run(Scenario(steps = listOf(tap(3, "old login"), Step(type = "text", value = "{login}"))))
+        assertEquals("unchecked", r.status)
+        assertEquals(listOf("bob"), phone.typed)
+        assertTrue(phone.taps.size > 1 && phone.taps.all { it == 3 })
+    }
+
+    @Test fun bypassAddedDuringTheRunIsUsedAndSaved() {
+        phone.visibleAt["offer"] = 0
+        phone.onTap = { if (it == 7) { phone.visibleAt.remove("offer"); phone.visibleAt["play"] = phone.time } }
+        var saved: Scenario? = null
+        val runner = Runner(phone, Scenario(steps = listOf(tap(1, "play")))) { saved = it }
+        runner.addPopup(Branch(name = "offer", target = text("offer"), steps = listOf(tap(7, "offer"))))
+        runner.runAccount(Account("bob", "pw"))
+        assertEquals(listOf(7, 1), phone.taps)
+        assertEquals("offer", saved!!.popups.single().name)
     }
 
     @Test fun coinsAndJson() {

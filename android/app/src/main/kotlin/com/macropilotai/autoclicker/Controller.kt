@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.widget.Toast
 import com.macropilotai.autoclicker.engine.Account
 import com.macropilotai.autoclicker.engine.AccountResult
+import com.macropilotai.autoclicker.engine.Branch
 import com.macropilotai.autoclicker.engine.Review
 import com.macropilotai.autoclicker.engine.Runner
 import com.macropilotai.autoclicker.engine.Scenario
@@ -43,6 +44,12 @@ object Controller {
         private set
     var smart = true
     private var teach = false
+    private var live = false
+    var optionalNext = false
+    private val optional = ArrayList<Branch>()
+
+    @Volatile
+    private var runner: Runner? = null
     private val recorded = ArrayList<Step>()
     private var lastStepAt = 0L
     private var current = Account("", "")
@@ -117,6 +124,7 @@ object Controller {
         var message = "Готово"
         try {
             val runner = Runner(device, scenario) { store.save(it) }
+            this.runner = runner
             save()
             accounts.forEachIndexed { i, account ->
                 current = account
@@ -134,6 +142,11 @@ object Controller {
             MacroService.instance?.mainExecutorCompat {
                 running = false
                 phone = null
+                runner = null
+                if (live) {
+                    live = false
+                    recording = false
+                }
                 overlay()?.showIdle()
                 toast(message)
             }
@@ -147,7 +160,7 @@ object Controller {
     fun stop() {
         phone?.cancel()
         if (running) answers.offer(Review.Skip)
-        if (recording && teach) finishRecording()
+        if (recording && (teach || live)) finishRecording()
     }
 
     /** Called on the run thread; waits for the person to press a button. */
@@ -171,19 +184,50 @@ object Controller {
         if (!teachMode && running) return toast("Сначала остановите запуск")
         if (!teachMode && store.selected() == null) return toast("Сначала создайте сценарий")
         teach = teachMode
+        live = false
         recording = true
         recorded.clear()
+        optional.clear()
+        optionalNext = false
         lastStepAt = SystemClock.elapsedRealtime()
         if (!teachMode) current = store.accounts().firstOrNull() ?: Account("", "")
         overlay()?.showRecorder()
     }
 
-    fun finishRecording() {
+    /** Pauses the run so that the person can show how to close what appeared. */
+    fun startBypass() {
+        if (!running || recording) return
+        phone?.pause()
+        live = true
+        teach = false
+        recording = true
+        recorded.clear()
+        optionalNext = false
+        lastStepAt = SystemClock.elapsedRealtime()
+        overlay()?.showBypass()
+    }
+
+    fun finishRecording(cancel: Boolean = false) {
         if (!recording) return
         recording = false
         val steps = recorded.toList()
         recorded.clear()
+        if (live) {
+            live = false
+            val sign = steps.firstOrNull()?.target
+            if (!cancel && sign?.visual == true) {
+                runner?.addPopup(Branch(name = "Обход при запуске", target = sign, steps = steps))
+                toast("Обход сохранён")
+            } else if (!cancel && steps.isNotEmpty()) {
+                toast("Обход не сохранён: нажмите на заметную кнопку (крестик)")
+            }
+            overlay()?.showRunning()
+            phone?.resume()
+            return
+        }
         if (teach) {
+            optional.forEach { runner?.addPopup(it) }
+            optional.clear()
             overlay()?.showRunning()
             answers.offer(Review.Taught(steps))
             return
@@ -198,7 +242,9 @@ object Controller {
             list.subList(at, list.size).clear()
         }
         list.addAll(if (at in 0..list.size) at else list.size, steps)
-        store.save(if (reset) s.copy(resetSteps = list) else s.copy(steps = list))
+        val changed = if (reset) s.copy(resetSteps = list) else s.copy(steps = list)
+        store.save(changed.copy(popups = changed.popups + optional))
+        optional.clear()
         store.prefs.edit().putInt("recordAt", -1).putString("recordSection", "steps")
             .putBoolean("recordReplace", false).apply()
         toast("Записано шагов: ${steps.size}")
@@ -226,7 +272,8 @@ object Controller {
         // The pause before the gesture, without the time of the gesture itself.
         val gap = (elapsed() - strokes.maxOf { it.points.last()[2] }).coerceAtLeast(0)
         var target: Target? = null
-        if (isTap && smart) {
+        val asOptional = isTap && optionalNext
+        if (isTap && (smart || asOptional || live)) {
             val element = service.elementAt(first[0], first[1])
             val bounds = element?.let { service.findElement(it.first, it.second, it.third) }
             target = if (element != null && bounds != null && bounds.width() < screen.x / 2) {
@@ -238,8 +285,17 @@ object Controller {
                     ?.let { Target("image", image = store.template(it.first), rect = it.second) }
             }
         }
-        add(Step(name = if (isTap) "Нажатие" else "Жест", target = target, strokes = strokes,
-            screen = intArrayOf(screen.x, screen.y), delayMs = if (target == null) gap else 0, retap = target != null))
+        val step = Step(name = if (isTap) "Нажатие" else "Жест", target = target, strokes = strokes,
+            screen = intArrayOf(screen.x, screen.y), delayMs = if (target == null) gap else 0, retap = target != null)
+        if (asOptional && target == null) {
+            overlay()?.status("Не сохранено: нажмите на заметный крестик или кнопку")
+        } else if (asOptional && target != null) {
+            optionalNext = false
+            optional.add(Branch(name = "Необязательное окно ${optional.size + 1}", target = target, steps = listOf(step)))
+            overlay()?.status("Необязательный клик сохранён")
+        } else {
+            add(step)
+        }
         val overlay = service.overlay
         overlay?.passThrough(true)
         thread {
@@ -280,7 +336,7 @@ object Controller {
         val t = (area[1] * scale).toInt().coerceIn(0, frame.height - 8)
         val crop = android.graphics.Bitmap.createBitmap(frame, l, t,
             (area[2] * scale).toInt().coerceIn(8, frame.width - l), (area[3] * scale).toInt().coerceIn(8, frame.height - t))
-        add(Step(type = "waitFor", name = "Ждать кнопку", target = Target("image", image = store.template(crop), rect = area)))
+        add(Step(type = "waitFor", name = "Только ждать", target = Target("image", image = store.template(crop), rect = area)))
     }
 
     fun snapshot() {

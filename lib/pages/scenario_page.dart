@@ -154,6 +154,17 @@ class _ScenarioPageState extends State<ScenarioPage>
                   },
                 ),
                 SwitchListTile(
+                  title: const Text('Самому закрывать окна'),
+                  subtitle: const Text(
+                    'Если кнопки долго нет: ищет «Close», «Skip», «Закрыть»',
+                  ),
+                  value: s['autoClose'] != false,
+                  onChanged: (v) {
+                    s['autoClose'] = v;
+                    changed();
+                  },
+                ),
+                SwitchListTile(
                   title: const Text('Использовать ИИ Gemini'),
                   value: s['useAi'] != false,
                   onChanged: (v) {

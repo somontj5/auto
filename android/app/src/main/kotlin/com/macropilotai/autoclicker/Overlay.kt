@@ -117,7 +117,28 @@ class Overlay(private val service: MacroService) {
 
     fun showRunning() {
         closeRecorder()
-        show(button("■ Стоп") { Controller.stop() })
+        show(
+            button("+ Обход") { Controller.startBypass() },
+            button("■ Стоп") { Controller.stop() },
+        )
+    }
+
+    /** The run is paused: taps on the screen are recorded as a way around the window. */
+    fun showBypass() {
+        closeRecorder()
+        addRecordView()
+        status("Пауза. Нажмите на крестик (или кнопки), затем «Готово»")
+        show(
+            button("✓ Готово") { Controller.finishRecording() },
+            button("Отмена") { Controller.finishRecording(true) },
+        )
+    }
+
+    private fun addRecordView(): RecordView {
+        val view = RecordView()
+        manager.addView(view, params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT))
+        recorder = view
+        return view
     }
 
     fun showReview(problem: String) {
@@ -141,9 +162,7 @@ class Overlay(private val service: MacroService) {
 
     fun showRecorder() {
         closeRecorder()
-        val view = RecordView()
-        manager.addView(view, params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT))
-        recorder = view
+        val view = addRecordView()
         lateinit var smart: Button
         smart = button(smartLabel()) {
             Controller.smart = !Controller.smart
@@ -160,7 +179,11 @@ class Overlay(private val service: MacroService) {
             button("✓ Готово") { Controller.finishRecording() },
             button("Логин") { Controller.recordVariable("{login}") },
             button("Пароль") { Controller.recordVariable("{password}") },
-            button("Ждать кнопку") { view.selectArea(false) },
+            button("Только ждать") { view.selectArea(false) },
+            button("Необяз. клик") {
+                Controller.optionalNext = true
+                status("Нажмите на крестик окна, которое бывает не всегда")
+            },
             button("Монеты") { view.selectArea(true) },
             button("Ждать 3с") { Controller.recordPause() },
             smart,

@@ -50,7 +50,8 @@ class Keyboard : InputMethodService() {
     }
 
     private fun ready() = currentInputStarted && currentInputConnection != null &&
-        (currentInputEditorInfo?.inputType ?: InputType.TYPE_NULL) != InputType.TYPE_NULL
+        // Some game fields report no type; a shown keyboard then tells that a field is open.
+        ((currentInputEditorInfo?.inputType ?: InputType.TYPE_NULL) != InputType.TYPE_NULL || isInputViewShown)
 
     /** Null when the field does not report its text. */
     private fun fieldText() = onMain {

@@ -240,11 +240,12 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         var seen = 0
         while (device.now() < until) {
             check()
+            val began = device.now()
             device.refresh()
             if (!inBranch && interrupts(step.branches + scenario.popups, runs) != null) continue
             seen = if (device.locate(target) != null) seen + 1 else 0
             if (seen >= 2 && device.now() - start >= 1000) return
-            pause(500)
+            pause((device.now() - began).coerceIn(500, 2000))
         }
     }
 
@@ -310,6 +311,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         var earlyAi = false
         while (true) {
             check()
+            val began = device.now()
             device.refresh()
             if (!inBranch) {
                 // Popups cost a full-screen search each, so weak phones check them once a second.
@@ -369,7 +371,8 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
                 continue
             }
             if (device.now() < deadline) {
-                pause(350)
+                // Rest at least as long as the search took, so a weak phone keeps time for the game.
+                pause((device.now() - began).coerceIn(350, 2000))
                 continue
             }
             val problem = "Не дождался: ${step.title}"

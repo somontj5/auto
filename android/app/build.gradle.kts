@@ -7,7 +7,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// The release key is kept outside git. Without it the debug key is used.
+// The release key is kept outside git. Without it the release APK is left unsigned.
 val keyFile = rootProject.file("key.properties")
 val keys = Properties().apply { if (keyFile.exists()) keyFile.inputStream().use { load(it) } }
 
@@ -37,7 +37,11 @@ android {
     }
 
     packaging {
-        jniLibs { excludes += "lib/x86*/**" }
+        // One 32-bit build: it runs on Redmi 6A and on Redmi 9C. Compressed libraries make the download smaller.
+        jniLibs {
+            excludes += listOf("lib/x86*/**", "lib/arm64-v8a/**")
+            useLegacyPackaging = true
+        }
     }
 
     signingConfigs {
@@ -47,15 +51,16 @@ android {
                 storePassword = keys.getProperty("storePassword")
                 keyAlias = keys.getProperty("keyAlias")
                 keyPassword = keys.getProperty("keyPassword")
+                enableV1Signing = true
+                enableV2Signing = true
             }
         }
     }
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName(if (keyFile.exists()) "release" else "debug")
+            // A release signed with a random debug key cannot be installed over the previous one.
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 }

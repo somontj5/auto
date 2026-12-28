@@ -3,6 +3,7 @@ package com.macropilotai.autoclicker
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import android.widget.Toast
 import com.macropilotai.autoclicker.engine.Account
@@ -88,7 +89,11 @@ object Controller {
         phone = device
         running = true
         overlay()?.showRunning()
-        thread { run(device, scenario, accounts) }
+        thread {
+            // The game goes first: the search for buttons gets a lower priority.
+            Process.setThreadPriority(5)
+            run(device, scenario, accounts)
+        }
         return ""
     }
 
@@ -138,6 +143,7 @@ object Controller {
             message = "Ошибка: ${e.message}"
         } finally {
             if (wake.isHeld) wake.release()
+            device.release()
             store.cleanup()
             MacroService.instance?.mainExecutorCompat {
                 running = false

@@ -79,7 +79,17 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     private val templates = HashMap<String, Gray?>()
     // A still screen (loading, lag) gives the same frame: do not search it again.
     private val found = HashMap<Target, Found?>()
-    private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private val reader = lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private val recognizer by reader
+
+    /** Frees the memory of text recognition after a run. */
+    fun release() {
+        if (reader.isInitialized()) recognizer.close()
+        templates.clear()
+        found.clear()
+        gray = null
+        grayOf = null
+    }
 
     fun cancel() {
         stop = true

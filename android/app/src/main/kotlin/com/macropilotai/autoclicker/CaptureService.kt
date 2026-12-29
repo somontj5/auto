@@ -21,7 +21,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
-import android.view.WindowManager
+import android.view.Display
 import kotlin.math.max
 import kotlin.math.min
 
@@ -33,8 +33,10 @@ class CaptureService : Service() {
 
         fun screenSize(context: Context): Point {
             val p = Point()
+            // The display itself, so the orientation is the current one even for a background context.
             @Suppress("DEPRECATION")
-            (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealSize(p)
+            (context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
+                .getDisplay(Display.DEFAULT_DISPLAY).getRealSize(p)
             return p
         }
     }

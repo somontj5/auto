@@ -248,4 +248,31 @@ class EngineTest {
         val s = Scenario(steps = listOf(tap(3, "x").copy(screen = intArrayOf(1, 2))), useAi = false)
         assertEquals(s.toJson().toString(), Scenario.from(s.toJson()).toJson().toString())
     }
+
+    @Test fun tapStaysOnScreenWhenSavedOrientationDiffers() {
+        val rect = intArrayOf(1000, 600, 60, 60)
+        val moved = place(listOf(Stroke.tap(1030, 630)), intArrayOf(720, 1600), intArrayOf(1600, 720),
+            Found(-400, -500, rect))
+        assertArrayEquals(intArrayOf(630, 130, 0), moved[0].points[0])
+    }
+
+    @Test fun windowThatDoesNotCloseDoesNotFailTheAccount() {
+        phone.visibleAt["ad"] = 0
+        phone.visibleAt["play"] = 0
+        val ad = Branch(name = "ad", target = text("ad"), steps = listOf(tap(7, "ad")))
+        val r = run(Scenario(steps = listOf(tap(1, "play"), tap(2, "play")), popups = listOf(ad), timeoutSec = 5))
+        assertEquals("unchecked", r.status)
+        assertEquals(3, phone.taps.count { it == 7 })
+        assertEquals(listOf(1, 2), phone.taps.filter { it != 7 })
+    }
+
+    @Test fun bypassWithMissingSecondButtonIsDropped() {
+        phone.visibleAt["ad"] = 0
+        phone.visibleAt["play"] = 0
+        phone.onTap = { if (it == 7) phone.visibleAt.remove("ad") }
+        val ad = Branch(name = "ad", target = text("ad"), steps = listOf(tap(7, "ad"), tap(8, "never")))
+        val r = run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(ad)))
+        assertEquals("unchecked", r.status)
+        assertEquals(listOf(7, 1), phone.taps)
+    }
 }

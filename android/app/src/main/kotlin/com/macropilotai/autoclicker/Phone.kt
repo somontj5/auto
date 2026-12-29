@@ -18,6 +18,7 @@ import com.macropilotai.autoclicker.engine.Matcher
 import com.macropilotai.autoclicker.engine.Review
 import com.macropilotai.autoclicker.engine.Stroke
 import com.macropilotai.autoclicker.engine.Target
+import com.macropilotai.autoclicker.engine.place
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -128,7 +129,7 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
 
     private fun offset(target: Target, found: Rect): Found {
         val r = target.rect ?: return Found()
-        return Found(found.centerX() - (r[0] + r[2] / 2), found.centerY() - (r[1] + r[3] / 2))
+        return Found(found.centerX() - (r[0] + r[2] / 2), found.centerY() - (r[1] + r[3] / 2), r)
     }
 
     override fun locate(target: Target): Found? {
@@ -142,7 +143,7 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         grayOf == null && frame() == null -> "Нет картинки экрана: включите захват заново"
         target.mode == "image" -> scores[target]?.let { "Похоже на $it% (нужно ${(target.threshold * 100).toInt()}%)" } ?: ""
         target.mode == "text" -> "Ищу текст «${target.text}»"
-        else -> "Ищу элемент Android"
+        else -> "Ищу элемент Android «${target.nodeText.ifEmpty { target.nodeDesc.ifEmpty { target.nodeId } }}»"
     }
 
     private fun search(target: Target): Found? {
@@ -166,19 +167,18 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         scores[target] = (Matcher.lastScore * 100).toInt().coerceAtLeast(0)
         val m = match ?: return null
         if (target.rect == null) return Found()
-        return Found((m.x / scale).roundToInt() - r[0], (m.y / scale).roundToInt() - r[1])
+        return Found((m.x / scale).roundToInt() - r[0], (m.y / scale).roundToInt() - r[1], r)
     }
 
     override fun gesture(strokes: List<Stroke>, screen: IntArray?, shift: Found) {
         hold()
         if (stop) return
         val now = screen()
-        val sx = if (screen != null) now.x.toDouble() / screen[0] else 1.0
-        val sy = if (screen != null) now.y.toDouble() / screen[1] else 1.0
-        val moved = strokes.map { s ->
-            Stroke(s.points.map {
-                intArrayOf((it[0] * sx).roundToInt() + shift.dx, (it[1] * sy).roundToInt() + shift.dy, it[2])
-            })
+        val moved = place(strokes, screen, intArrayOf(now.x, now.y), shift)
+        val start = moved.firstOrNull()?.points?.firstOrNull()
+        if (start != null && (start[0] !in 0 until now.x || start[1] !in 0 until now.y)) {
+            status("Точка ${start[0]},${start[1]} вне экрана ${now.x}×${now.y}, не нажимаю")
+            return
         }
         val overlay = service.overlay
         val covered = overlay?.covers(moved) == true

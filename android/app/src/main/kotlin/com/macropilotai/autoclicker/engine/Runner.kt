@@ -2,9 +2,34 @@ package com.macropilotai.autoclicker.engine
 
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /** Offset of the found target from the place where it was recorded, screen pixels. */
-class Found(val dx: Int = 0, val dy: Int = 0)
+class Found(val dx: Int = 0, val dy: Int = 0, val rect: IntArray? = null)
+
+/**
+ * Recorded strokes moved to the current screen. With a found picture the finger goes to the same spot
+ * inside the picture, so a screen size or orientation saved wrongly cannot throw the tap off screen.
+ */
+fun place(strokes: List<Stroke>, screen: IntArray?, now: IntArray, shift: Found): List<Stroke> {
+    var rec = screen ?: now
+    if ((rec[0] > rec[1]) != (now[0] > now[1])) rec = intArrayOf(rec[1], rec[0])
+    val r = shift.rect
+    val first = strokes.firstOrNull()?.points?.firstOrNull()
+    // The picture may have been chosen somewhere else than the tap; then only the shift applies.
+    val inside = r != null && first != null &&
+        first[0] in r[0] - 10..r[0] + r[2] + 10 && first[1] in r[1] - 10..r[1] + r[3] + 10
+    val k = min(now[0], now[1]).toDouble() / min(rec[0], rec[1])
+    fun map(x: Int, y: Int): IntArray {
+        if (r == null || !inside) return intArrayOf(
+            (x * now[0].toDouble() / rec[0]).roundToInt() + shift.dx,
+            (y * now[1].toDouble() / rec[1]).roundToInt() + shift.dy,
+        )
+        return intArrayOf(r[0] + shift.dx + ((x - r[0]) * k).roundToInt(), r[1] + shift.dy + ((y - r[1]) * k).roundToInt())
+    }
+    return strokes.map { s -> Stroke(s.points.map { val p = map(it[0], it[1]); intArrayOf(p[0], p[1], it[2]) }) }
+}
 
 class AiAction(val action: String, val x: Int = 0, val y: Int = 0, val x2: Int = 0, val y2: Int = 0, val reason: String = "")
 
@@ -44,6 +69,8 @@ class FailAccount(message: String) : RuntimeException(message)
 class Stopped : RuntimeException()
 /** The person asked to go back after adding a bypass. */
 private class Jump : RuntimeException()
+/** A button inside a bypass did not appear: the bypass is dropped, the account goes on. */
+private class Abandon : RuntimeException()
 
 data class AccountResult(
     val login: String,
@@ -72,6 +99,9 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
     @Volatile
     private var jump = ""
     private var inMain = false
+    private var inBypass = 0
+    /** How many times in a row a window stayed on screen after its bypass. */
+    private val stuck = HashMap<String, Int>()
 
     /** "previous" or "start"; takes effect at the next action. Safe to call from any thread. */
     fun rewind(to: String) {
@@ -121,6 +151,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         after = null
         lastTap = null
         field = null
+        stuck.clear()
         var failure = ""
         var shot = ""
         try {
@@ -426,7 +457,8 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
 
     /** Waits for the target. Returns null when the step has to be skipped. */
     private fun await(step: Step, target: Target, inBranch: Boolean): Found? {
-        val timeout = (if (step.timeoutSec > 0) step.timeoutSec else scenario.timeoutSec) * 1000L
+        val own = (if (step.timeoutSec > 0) step.timeoutSec else scenario.timeoutSec) * 1000L
+        val timeout = if (inBypass > 0) min(own, 10_000L) else own
         var deadline = device.now() + timeout
         val runs = HashMap<String, Int>()
         val manual = step.branches.filter { it.source == "manual" }
@@ -497,7 +529,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
                 val windows = if (inBranch) "" else scenario.popups.joinToString("") {
                     "\n  окно «${it.name}»: ${it.target?.let { t -> device.describe(t) } ?: ""}"
                 }
-                device.status("Жду «${step.title}» ${(told - start) / 1000} из ${timeout / 1000} с. " +
+                device.status("Жду «${step.title}» (шаг $position) ${(told - deadline + timeout) / 1000} из ${timeout / 1000} с. " +
                     device.describe(target) + windows)
             }
             if (!inBranch && scenario.autoClose && closed < 3 && device.now() >= closeDue) {
@@ -528,7 +560,8 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
                 pause((device.now() - began).coerceIn(350, 2000))
                 continue
             }
-            val problem = "Не дождался: ${step.title}"
+            if (inBypass > 0) throw Abandon()
+            val problem = "Не дождался: ${step.title} (шаг $position)"
             var policy = if (inBranch) "fail" else step.onTimeout
             val canAi = scenario.useAi && device.aiAvailable
             if (policy == "default") policy = if (canAi) "ai" else scenario.onError
@@ -602,10 +635,11 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         takeAdded()
         for (b in list + scenario.popups.drop(known)) {
             val target = b.target?.takeIf { it.visual } ?: continue
-            if ((runs[b.id] ?: 0) >= 5 || device.locate(target) == null) continue
+            if ((runs[b.id] ?: 0) >= 5 || (stuck[b.id] ?: 0) >= 3) continue
+            val found = device.locate(target) ?: continue
             runs[b.id] = (runs[b.id] ?: 0) + 1
             device.status("Обход: ${b.name}")
-            runSteps(b.steps, true)
+            runBypass(b, target, found)
             when (b.then) {
                 "fail" -> throw FailAccount(b.message.ifEmpty { b.name })
                 "ask" -> when (val r = device.review(b.message.ifEmpty { b.name })) {
@@ -616,9 +650,44 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
                 }
             }
             pause(500)
+            if (b.then == "continue") {
+                device.refresh()
+                if (device.locate(target) == null) stuck.remove(b.id) else {
+                    stuck[b.id] = (stuck[b.id] ?: 0) + 1
+                    if (stuck[b.id] == 3) device.status(
+                        "«${b.name}» не исчезает после нажатия: в этом аккаунте больше не трогаю. Перезапишите его"
+                    )
+                }
+            }
             return b.then
         }
         return null
+    }
+
+    private fun runBypass(b: Branch, sign: Target, found: Found) {
+        var steps = b.steps
+        inBypass++
+        try {
+            val first = steps.firstOrNull()
+            val own = first?.target
+            // The first tap is usually on the very picture that was just found: do not wait for it again.
+            if (first != null && first.type == "gesture" && own != null && own.mode == sign.mode &&
+                own.image == sign.image && own.text == sign.text && own.nodeId == sign.nodeId &&
+                own.nodeText == sign.nodeText && own.nodeDesc == sign.nodeDesc
+            ) {
+                repeat(max(1, first.repeat)) {
+                    if (it > 0) pause(first.intervalMs.toLong())
+                    device.gesture(first.strokes, first.screen, found)
+                }
+                pause(max(500, first.afterMs).toLong())
+                steps = steps.drop(1)
+            }
+            runSteps(steps, true)
+        } catch (_: Abandon) {
+            device.status("Обход «${b.name}» прерван: следующая кнопка не появилась")
+        } finally {
+            inBypass--
+        }
     }
 
     private fun readCoins(step: Step, previous: Long?): Long? {

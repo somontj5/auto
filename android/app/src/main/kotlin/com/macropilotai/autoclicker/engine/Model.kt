@@ -23,7 +23,7 @@ fun parseCoins(raw: String): Long? {
 }
 
 data class Target(
-    val mode: String = "point", // point | image | element | text
+    val mode: String = "point", // point | image | element | text | color
     val image: String = "",
     val rect: IntArray? = null,
     val nodeId: String = "",
@@ -32,24 +32,27 @@ data class Target(
     val text: String = "",
     val threshold: Double = 0.85,
     val anywhere: Boolean = true,
+    /** RGB awaited at the point [rect] when [mode] is "color". */
+    val color: Int = 0,
 ) {
     val visual: Boolean
         get() = when (mode) {
             "image" -> image.isNotEmpty()
             "element" -> nodeId.isNotEmpty() || nodeText.isNotEmpty() || nodeDesc.isNotEmpty()
             "text" -> text.isNotEmpty()
+            "color" -> rect != null
             else -> false
         }
 
     fun toJson(): JSONObject = JSONObject().put("mode", mode).put("image", image).put("rect", rect.json())
         .put("nodeId", nodeId).put("nodeText", nodeText).put("nodeDesc", nodeDesc).put("text", text)
-        .put("threshold", threshold).put("anywhere", anywhere)
+        .put("threshold", threshold).put("anywhere", anywhere).put("color", color)
 
     companion object {
         fun from(o: JSONObject?): Target? = o?.let {
             Target(it.optString("mode", "point"), it.optString("image"), it.optJSONArray("rect").ints(),
                 it.optString("nodeId"), it.optString("nodeText"), it.optString("nodeDesc"), it.optString("text"),
-                it.optDouble("threshold", 0.85), it.optBoolean("anywhere", true))
+                it.optDouble("threshold", 0.85), it.optBoolean("anywhere", true), it.optInt("color"))
         }
     }
 }
@@ -171,5 +174,24 @@ data class Scenario(
             o.optString("onError", "next"), o.optBoolean("useAi", true), o.optInt("timeoutSec", 60), o.optBoolean("autoClose", true))
     }
 }
+
+/** Each channel may differ by (1 - accuracy) of the full range: 0.88 allows about 30 of 255. */
+fun colorClose(a: Int, b: Int, accuracy: Double): Boolean {
+    val allowed = ((1 - accuracy) * 255).toInt()
+    return intArrayOf(16, 8, 0).all { kotlin.math.abs(((a shr it) and 255) - ((b shr it) and 255)) <= allowed }
+}
+
+/**
+ * Optional windows are searched only where they were recorded: the cross of one window looks
+ * like the cross of any other (for example the map), which must not be closed.
+ */
+fun Scenario.windowsInPlace(): Scenario = copy(popups = popups.map {
+    val t = it.target
+    if (t != null && t.mode == "image" && t.anywhere && it.name.startsWith("Необязательное окно")) {
+        it.copy(target = t.copy(anywhere = false), steps = it.steps.map { s ->
+            s.copy(target = s.target?.copy(anywhere = false))
+        })
+    } else it
+})
 
 data class Account(val login: String, val password: String)

@@ -195,6 +195,10 @@ class Overlay(private val service: MacroService) {
                 Controller.optionalNext = true
                 status("Нажмите на крестик окна, которое бывает не всегда")
             },
+            button("По цвету") {
+                Controller.colorNext = true
+                status("Нажмите на точку: при запуске программа дождётся этого цвета и нажмёт")
+            },
             button("Монеты") { view.selectArea("coins") },
             button("Ждать 3с") { Controller.recordPause() },
             smart,

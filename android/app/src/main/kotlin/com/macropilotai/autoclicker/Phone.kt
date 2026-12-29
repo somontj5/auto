@@ -18,6 +18,7 @@ import com.macropilotai.autoclicker.engine.Matcher
 import com.macropilotai.autoclicker.engine.Review
 import com.macropilotai.autoclicker.engine.Stroke
 import com.macropilotai.autoclicker.engine.Target
+import com.macropilotai.autoclicker.engine.colorClose
 import com.macropilotai.autoclicker.engine.place
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,6 +42,34 @@ fun Bitmap.gray(): Gray {
 }
 
 /** A square around the point, used as the picture of a button. Null when the area is flat. */
+/** Average colour of a few pixels around a screen point. */
+fun colorAt(frame: Bitmap, x: Int, y: Int, screenW: Int): Int {
+    val scale = frame.width.toDouble() / screenW
+    val cx = (x * scale).toInt().coerceIn(2, frame.width - 3)
+    val cy = (y * scale).toInt().coerceIn(2, frame.height - 3)
+    var r = 0
+    var g = 0
+    var b = 0
+    for (dy in -2..2) for (dx in -2..2) {
+        val c = frame.getPixel(cx + dx, cy + dy)
+        r += (c shr 16) and 255
+        g += (c shr 8) and 255
+        b += c and 255
+    }
+    return ((r / 25) shl 16) or ((g / 25) shl 8) or (b / 25)
+}
+
+/** True when the same picture is also somewhere else, like the equal arrows in a list. */
+fun hasTwin(frame: Bitmap, picture: Bitmap, rect: IntArray, screenW: Int): Boolean {
+    val scale = frame.width.toDouble() / screenW
+    val img = frame.gray()
+    val l = (rect[0] * scale).roundToInt()
+    val t = (rect[1] * scale).roundToInt()
+    for (y in max(0, t) until min(img.h, t + picture.height))
+        for (x in max(0, l) until min(img.w, l + picture.width)) img.px[y * img.w + x] = 0
+    return Matcher.find(img, picture.gray(), l, t, 0.85, true) != null
+}
+
 fun buttonPicture(frame: Bitmap, x: Int, y: Int, screenW: Int, size: Double = 0.06): Pair<Bitmap, IntArray>? {
     val scale = frame.width.toDouble() / screenW
     val r = max(8, (min(frame.width, frame.height) * size).toInt())
@@ -141,6 +170,7 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
 
     override fun describe(target: Target): String = when {
         grayOf == null && frame() == null -> "Нет картинки экрана: включите захват заново"
+        target.mode == "color" -> "Цвет в точке ${target.rect?.get(0)},${target.rect?.get(1)} не совпал"
         target.mode == "image" -> scores[target]?.let { "Похоже на $it% (нужно ${(target.threshold * 100).toInt()}%)" } ?: ""
         target.mode == "text" -> "Ищу текст «${target.text}»"
         else -> "Ищу элемент Android «${target.nodeText.ifEmpty { target.nodeDesc.ifEmpty { target.nodeId } }}»"
@@ -148,10 +178,16 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
 
     private fun search(target: Target): Found? {
         if (target.mode == "element") {
-            return service.findElement(target.nodeId, target.nodeText, target.nodeDesc)?.let { offset(target, it) }
+            service.findElement(target.nodeId, target.nodeText, target.nodeDesc)?.let { return offset(target, it) }
+            // Games often hide their elements: then the picture taken during recording is looked for.
+            return if (target.image.isEmpty()) null else search(target.copy(mode = "image", anywhere = false))
         }
         val frame = grayOf ?: frame()?.also { grayOf = it } ?: return null
         val scale = frame.width.toDouble() / screen().x
+        if (target.mode == "color") {
+            val r = target.rect ?: return null
+            return if (colorClose(colorAt(frame, r[0], r[1], screen().x), target.color, target.threshold)) Found() else null
+        }
         if (target.mode == "text") {
             val line = ocr(frame)?.textBlocks?.flatMap { it.lines }
                 ?.firstOrNull { it.text.contains(target.text, true) } ?: return null
@@ -183,7 +219,12 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         val overlay = service.overlay
         val covered = overlay?.covers(moved) == true
         if (covered) overlay?.passThrough(true)
-        val accepted = service.perform(moved)
+        var accepted = service.perform(moved)
+        // A refused tap did nothing at all, so it is safe to send it once more.
+        if (!accepted && moved.all { it.points.last()[2] < 500 }) {
+            SystemClock.sleep(700)
+            accepted = service.perform(moved)
+        }
         val from = moved.firstOrNull()?.points?.firstOrNull()
         val to = moved.firstOrNull()?.points?.lastOrNull()
         if (from != null && to != null) {

@@ -63,6 +63,8 @@ class MainActivity : FlutterActivity() {
                 "shots" -> result.success(store.shots())
                 "crop" -> result.success(crop(call.argument<String>("path")!!, call.argument<List<Int>>("rect")!!,
                     call.argument<List<Int>>("screen")!!))
+                "pixel" -> result.success(pixel(call.argument<String>("path")!!, call.argument<List<Int>>("at")!!,
+                    call.argument<List<Int>>("screen")!!))
                 "reports" -> result.success(store.reports())
                 "log" -> result.success(if (store.logFile.exists()) store.logFile.readText().takeLast(30_000) else "")
                 "clearLog" -> {
@@ -131,6 +133,15 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    /** Colour and screen position of a point chosen on a saved screenshot. */
+    private fun pixel(path: String, at: List<Int>, screen: List<Int>): Map<String, Any>? {
+        val source = BitmapFactory.decodeFile(path) ?: return null
+        val scale = source.width.toDouble() / screen[0]
+        val x = (at[0] / scale).toInt()
+        val y = (at[1] / scale).toInt()
+        return mapOf("color" to colorAt(source, x, y, screen[0]), "rect" to listOf(x, y, 1, 1))
+    }
+
     private fun apps(): List<Map<String, String>> {
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return packageManager.queryIntentActivities(intent, 0)
@@ -149,6 +160,7 @@ class MainActivity : FlutterActivity() {
                     "Настройки сохранены в файл"
                 } else {
                     Controller.store.restore(contentResolver.openInputStream(uri)!!)
+                    Controller.fixWindows()
                     "Настройки восстановлены"
                 }
             }.getOrElse { "Ошибка: ${it.message}" }

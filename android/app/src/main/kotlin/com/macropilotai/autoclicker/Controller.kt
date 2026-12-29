@@ -17,6 +17,7 @@ import com.macropilotai.autoclicker.engine.Stopped
 import com.macropilotai.autoclicker.engine.Stroke
 import com.macropilotai.autoclicker.engine.Target
 import com.macropilotai.autoclicker.engine.deep
+import com.macropilotai.autoclicker.engine.windowsInPlace
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -48,6 +49,7 @@ object Controller {
     private var teach = false
     private var live = false
     var optionalNext = false
+    var colorNext = false
     private val optional = ArrayList<Branch>()
 
     @Volatile
@@ -60,7 +62,14 @@ object Controller {
     fun init(c: Context) {
         context = c.applicationContext
         store = Store(context)
+        if (!store.prefs.getBoolean("windowsInPlace", false)) {
+            fixWindows()
+            store.prefs.edit().putBoolean("windowsInPlace", true).apply()
+        }
     }
+
+    /** Also needed after restoring a file saved by an older version. */
+    fun fixWindows() = store.list().forEach { store.save(it.windowsInPlace()) }
 
     private fun overlay() = MacroService.instance?.overlay
 
@@ -196,6 +205,7 @@ object Controller {
         recorded.clear()
         optional.clear()
         optionalNext = false
+        colorNext = false
         lastStepAt = SystemClock.elapsedRealtime()
         if (!teachMode) current = store.accounts().firstOrNull() ?: Account("", "")
         overlay()?.showRecorder()
@@ -211,6 +221,7 @@ object Controller {
         recording = true
         recorded.clear()
         optionalNext = false
+        colorNext = false
         lastStepAt = SystemClock.elapsedRealtime()
         overlay()?.showBypass(runner?.position ?: "")
     }
@@ -300,18 +311,33 @@ object Controller {
         val gap = (elapsed() - strokes.maxOf { it.points.last()[2] }).coerceAtLeast(0)
         var target: Target? = null
         val asOptional = isTap && optionalNext
-        if (isTap && (smart || asOptional || live)) {
+        val byColor = isTap && colorNext
+        if (byColor) {
+            colorNext = false
+            CaptureService.instance?.frame()?.let {
+                target = Target("color", rect = intArrayOf(first[0], first[1], 1, 1), threshold = 0.88,
+                    color = colorAt(it, first[0], first[1], screen.x))
+            }
+        } else if (isTap && (smart || asOptional || live)) {
             val element = service.elementAt(first[0], first[1])
             val bounds = element?.let { service.findElement(it.first, it.second, it.third) }
+            // The picture is taken before the tap reaches the game.
+            val frame = CaptureService.instance?.frame()
+            // A window that is not always there is cut smaller, so less of the changing game is in the picture.
+            val picture = frame?.let { buttonPicture(it, first[0], first[1], screen.x, if (asOptional) 0.042 else 0.06) }
             target = if (element != null && bounds != null && bounds.width() < screen.x / 2) {
-                Target("element", nodeId = element.first, nodeText = element.second, nodeDesc = element.third,
-                    rect = intArrayOf(bounds.left, bounds.top, bounds.width(), bounds.height()))
+                // Centred on the element, so both ways of finding it give the same shift.
+                val middle = frame?.let { buttonPicture(it, bounds.centerX(), bounds.centerY(), screen.x) }
+                Target("element", image = middle?.let { store.template(it.first) } ?: "",
+                    nodeId = element.first, nodeText = element.second, nodeDesc = element.third,
+                    rect = middle?.second ?: intArrayOf(bounds.left, bounds.top, bounds.width(), bounds.height()))
             } else {
-                // The picture is taken before the tap reaches the game.
-                // A window that is not always there is cut smaller, so less of the changing game is in the picture.
-                CaptureService.instance?.frame()?.let { buttonPicture(it, first[0], first[1], screen.x, if (asOptional) 0.042 else 0.06) }
-                    ?.let { Target("image", image = store.template(it.first), rect = it.second,
-                        threshold = if (asOptional) 0.8 else 0.85) }
+                picture?.let {
+                    // Optional windows and buttons that look alike are only searched at their own place.
+                    val anywhere = !asOptional && !hasTwin(frame, it.first, it.second, screen.x)
+                    Target("image", image = store.template(it.first), rect = it.second,
+                        threshold = if (asOptional) 0.8 else 0.85, anywhere = anywhere)
+                }
             }
         }
         // The first walk after a tap may meet a loading screen: remember how the joystick place looks.
@@ -332,7 +358,8 @@ object Controller {
             overlay()?.status("Не сохранено: нажмите на заметный крестик или кнопку")
         } else if (asOptional && target != null) {
             optionalNext = false
-            optional.add(Branch(name = "Необязательное окно ${optional.size + 1}", target = target, steps = listOf(step)))
+            val name = if (byColor) "Правило цвета" else "Необязательное окно"
+            optional.add(Branch(name = "$name ${optional.size + 1}", target = target, steps = listOf(step)))
             overlay()?.status("Необязательный клик сохранён")
         } else {
             add(step)

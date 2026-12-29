@@ -275,4 +275,16 @@ class EngineTest {
         assertEquals("unchecked", r.status)
         assertEquals(listOf(7, 1), phone.taps)
     }
+
+    @Test fun optionalWindowsStayInTheirPlaceAndColorSurvivesJson() {
+        val t = Target("image", image = "x.png")
+        val s = Scenario(popups = listOf(Branch(name = "Необязательное окно 1", target = t),
+            Branch(name = "реклама", target = t))).windowsInPlace()
+        assertEquals(listOf(false, true), s.popups.map { it.target!!.anywhere })
+        val c = Target("color", rect = intArrayOf(5, 6, 1, 1), color = 0x20C040, threshold = 0.88)
+        assertTrue(c.visual)
+        assertEquals(0x20C040, Target.from(c.toJson())!!.color)
+        assertTrue(colorClose(0x20C040, 0x30B050, 0.88))
+        assertFalse(colorClose(0x20C040, 0xC02040, 0.88))
+    }
 }

@@ -308,8 +308,8 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             while (device.now() < until) {
                 pause(500)
                 device.refresh()
-                if (!inBranch) interrupts(scenario.popups, runs)
                 if (device.locate(next) != null) return
+                if (!inBranch) interrupts(scenario.popups, runs)
             }
             // Only the very same button: after a slow loading a similar one may be elsewhere.
             val again = device.locate(target) ?: return
@@ -652,7 +652,8 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             pause(500)
             if (b.then == "continue") {
                 device.refresh()
-                if (device.locate(target) == null) stuck.remove(b.id) else {
+                // A colour rule may have to click many times in a row.
+                if (target.mode == "color" || device.locate(target) == null) stuck.remove(b.id) else {
                     stuck[b.id] = (stuck[b.id] ?: 0) + 1
                     if (stuck[b.id] == 3) device.status(
                         "«${b.name}» не исчезает после нажатия: в этом аккаунте больше не трогаю. Перезапишите его"
@@ -673,7 +674,8 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             // The first tap is usually on the very picture that was just found: do not wait for it again.
             if (first != null && first.type == "gesture" && own != null && own.mode == sign.mode &&
                 own.image == sign.image && own.text == sign.text && own.nodeId == sign.nodeId &&
-                own.nodeText == sign.nodeText && own.nodeDesc == sign.nodeDesc
+                own.nodeText == sign.nodeText && own.nodeDesc == sign.nodeDesc && own.color == sign.color &&
+                (own.mode != "color" || own.rect.contentEquals(sign.rect))
             ) {
                 repeat(max(1, first.repeat)) {
                     if (it > 0) pause(first.intervalMs.toLong())

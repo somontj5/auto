@@ -36,6 +36,7 @@ const targetModes = {
   'image': 'Ждать картинку кнопки',
   'text': 'Ждать текст (латиница и цифры)',
   'element': 'Ждать элемент Android',
+  'color': 'Ждать цвет в точке',
 };
 
 /// Edits what must be on screen. [owner] is a step or a branch.
@@ -64,6 +65,20 @@ class TargetEditor extends StatelessWidget {
       'screen': p.screen,
     });
     target.addAll(cut);
+    changed();
+  }
+
+  Future<void> pickColor(BuildContext context, Json target) async {
+    final p = await pickOnShot(context, 'Нажмите на точку, цвет которой ждать');
+    if (p == null) return;
+    target.addAll(
+      await Bridge.map('pixel', {
+        'path': p.path,
+        'at': [p.from.dx.round(), p.from.dy.round()],
+        'screen': p.screen,
+      }),
+    );
+    target['threshold'] = 0.88;
     changed();
   }
 
@@ -113,6 +128,35 @@ class TargetEditor extends StatelessWidget {
               changed();
             },
           ),
+        ],
+        if (t != null && mode == 'color') ...[
+          if (t['rect'] != null)
+            ListTile(
+              leading: ColoredBox(
+                color: Color(0xFF000000 | (t['color'] as int? ?? 0)),
+                child: const SizedBox.square(dimension: 40),
+              ),
+              title: Text(
+                'Точка ${(t['rect'] as List)[0]}, ${(t['rect'] as List)[1]}',
+              ),
+            ),
+          OutlinedButton(
+            onPressed: () => pickColor(context, t),
+            child: const Text('Выбрать точку и цвет на снимке'),
+          ),
+          Slider(
+            min: 0.7,
+            max: 0.98,
+            value: ((t['threshold'] ?? 0.88) as num).toDouble().clamp(
+              0.7,
+              0.98,
+            ),
+            onChanged: (v) {
+              t['threshold'] = v;
+              changed();
+            },
+          ),
+          const Text('Чем правее, тем точнее должен совпадать цвет.'),
         ],
         if (t != null && mode == 'text') Field(t, 'text', 'Текст на кнопке'),
         if (t != null && mode == 'element') ...[

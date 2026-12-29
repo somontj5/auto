@@ -11,6 +11,7 @@ import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.macropilotai.autoclicker.engine.AiAction
+import com.macropilotai.autoclicker.engine.AiTask
 import com.macropilotai.autoclicker.engine.Device
 import com.macropilotai.autoclicker.engine.Found
 import com.macropilotai.autoclicker.engine.Gray
@@ -112,6 +113,9 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     private val found = HashMap<Target, Found?>()
     private val scores = HashMap<Target, Int>()
     private val lines = ArrayDeque<String>()
+    // Where a picture was last found: looking there first saves a whole-screen search.
+    private val lastAt = HashMap<String, IntArray>()
+    private val shotsKept = HashSet<String>()
     private val reader = lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val recognizer by reader
 
@@ -198,8 +202,13 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         val tpl = templates.getOrPut(target.image) { BitmapFactory.decodeFile(target.image)?.gray() } ?: return null
         val img = gray ?: frame.gray().also { gray = it }
         val r = target.rect ?: intArrayOf(0, 0, 0, 0)
-        val match = Matcher.find(img, tpl, (r[0] * scale).roundToInt(), (r[1] * scale).roundToInt(),
-            target.threshold, target.anywhere || target.rect == null)
+        val anywhere = target.anywhere || target.rect == null
+        var match = Matcher.find(img, tpl, (r[0] * scale).roundToInt(), (r[1] * scale).roundToInt(), target.threshold, false)
+        if (match == null && anywhere) {
+            match = lastAt[target.image]?.let { Matcher.find(img, tpl, it[0], it[1], target.threshold, false) }
+                ?: Matcher.find(img, tpl, (r[0] * scale).roundToInt(), (r[1] * scale).roundToInt(), target.threshold, true)
+        }
+        match?.let { lastAt[target.image] = intArrayOf(it.x, it.y) }
         scores[target] = (Matcher.lastScore * 100).toInt().coerceAtLeast(0)
         val m = match ?: return null
         if (target.rect == null) return Found()
@@ -290,7 +299,7 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
 
     override val aiAvailable get() = !store.prefs.getString("geminiKey", "").isNullOrBlank()
 
-    override fun askAi(goal: String, target: Target?): AiAction? = runCatching { request(goal, target) }
+    override fun askAi(task: AiTask): AiAction? = runCatching { request(task) }
         .getOrElse { AiAction("fail", reason = "Ошибка Gemini: ${it.message}".take(150)) }
 
     private fun picture(bitmap: Bitmap): JSONObject {
@@ -300,18 +309,35 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
             .put("data", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)))
     }
 
-    private fun request(goal: String, target: Target?): AiAction {
+    private fun request(task: AiTask): AiAction {
         val frame = frame() ?: return AiAction("fail", reason = "Нет изображения экрана")
         val hint = store.prefs.getString("aiHint", "") ?: ""
-        val prompt = "Ты управляешь Android-игрой через автокликер. Сценарий застрял на шаге «$goal». $hint\n" +
-            "Первая картинка — экран сейчас." +
-            (if (target?.mode == "image") " Вторая — кнопка, которую ждёт сценарий." else "") +
-            " Выбери ОДНО действие, чтобы вернуться к сценарию: закрыть рекламу или окно, подождать загрузку и т.п. " +
-            "Запрещено покупать, тратить, удалять и менять настройки аккаунта. Ответь только JSON: " +
-            "{\"action\":\"tap|swipe|back|wait|fail\",\"x\":0,\"y\":0,\"x2\":0,\"y2\":0,\"reason\":\"кратко\"}. " +
-            "Координаты от 0 до 1000 по ширине и высоте первой картинки."
-        val parts = JSONArray().put(JSONObject().put("text", prompt)).put(picture(frame))
-        if (target?.mode == "image") BitmapFactory.decodeFile(target.image)?.let { parts.put(picture(it)) }
+        val parts = JSONArray()
+        fun text(t: String) = parts.put(JSONObject().put("text", t))
+        fun image(label: String, bitmap: Bitmap?) {
+            if (bitmap == null) return
+            text(label)
+            parts.put(picture(bitmap))
+        }
+        // Half size is enough to recognise a screen and costs less traffic.
+        fun recorded(id: String?) = id?.let { store.stepShot(it) }
+            ?.let { BitmapFactory.decodeFile(it.path, BitmapFactory.Options().apply { inSampleSize = 2 }) }
+        text("Ты управляешь Android-игрой (экран горизонтальный) через автокликер.\n" +
+            "ЦЕЛЬ СЦЕНАРИЯ: ${task.goal}\n" + (if (hint.isBlank()) "" else "ПОДСКАЗКА ЧЕЛОВЕКА: $hint\n") +
+            "ШАГИ СЦЕНАРИЯ:\n${task.plan}\n" +
+            (if (task.tried.isEmpty()) "" else "ТЫ УЖЕ ПРОБОВАЛ (не помогло или помогло частично, не повторяй впустую):\n" +
+                task.tried.joinToString("\n") + "\n") +
+            "Сценарий застрял на шаге, отмеченном СЕЙЧАС: нужной кнопки на экране не видно. " +
+            "Выбери ОДНО следующее действие, чтобы дойти до этой кнопки: закрыть окно или рекламу, открыть нужное меню, " +
+            "подойти персонажем (swipe по джойстику), подождать загрузку, ввести логин или пароль в открытое поле.")
+        image("ЭКРАН СЕЙЧАС (координаты давай по этой картинке):", frame)
+        image("Так экран выглядел на этом шаге при записи:", recorded(task.stepId))
+        task.target?.image?.takeIf { it.isNotEmpty() }?.let { image("Кнопка, которую ждёт шаг:", BitmapFactory.decodeFile(it)) }
+        image("Так выглядит следующий шаг (если он уже на экране, выбери goto):", recorded(task.nextId))
+        text("Запрещено покупать, тратить, удалять и менять настройки аккаунта. Ответь только JSON: " +
+            "{\"action\":\"tap|long|swipe|back|wait|login|password|goto|skip|fail\",\"x\":0,\"y\":0,\"x2\":0,\"y2\":0," +
+            "\"seconds\":0,\"step\":0,\"reason\":\"кратко\"}. Координаты от 0 до 1000 по ширине и высоте первой картинки. " +
+            "goto — продолжить с шага номер step; skip — этот шаг уже не нужен; fail — помочь нельзя.")
         val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("parts", parts)))
             .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
         val model = store.prefs.getString("geminiModel", "gemini-3.5-flash-lite")
@@ -331,12 +357,20 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         val s = screen()
         fun x(k: String) = (o.optDouble(k, 0.0) / 1000 * s.x).toInt().coerceIn(0, s.x - 1)
         fun y(k: String) = (o.optDouble(k, 0.0) / 1000 * s.y).toInt().coerceIn(0, s.y - 1)
-        return AiAction(o.optString("action", "fail"), x("x"), y("y"), x("x2"), y("y2"), o.optString("reason"))
+        return AiAction(o.optString("action", "fail"), x("x"), y("y"), x("x2"), y("y2"), o.optString("reason"),
+            o.optInt("seconds"), o.optInt("step"))
     }
 
     override fun landmark(x: Int, y: Int): Target {
         val picture = frame()?.let { buttonPicture(it, x, y, screen().x) } ?: return Target()
-        return Target("image", image = store.template(picture.first), rect = picture.second)
+        // Looked for only at its place: a learned solution must not fire on a look-alike elsewhere.
+        return Target("image", image = store.template(picture.first), rect = picture.second, anywhere = false)
+    }
+
+    override fun keepShot(stepId: String) {
+        if (!shotsKept.add(stepId) || store.stepShot(stepId) != null) return
+        val screen = screen()
+        frame()?.let { store.saveStepShot(stepId, it, screen.x, screen.y) }
     }
 
     override fun review(problem: String): Review = Controller.review(problem)

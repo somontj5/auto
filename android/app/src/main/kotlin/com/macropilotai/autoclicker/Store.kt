@@ -28,7 +28,7 @@ class Store(context: Context) {
         logFile.appendText("$time $text\n")
     }
 
-    private val backupPrefs = listOf("accounts", "selected", "aiHint", "geminiModel", "skipDone", "askMinutes", "log")
+    private val backupPrefs = listOf("accounts", "selected", "aiHint", "geminiModel", "skipDone", "askMinutes", "log", "btnSmart", "btnPause", "btnAppear")
 
     /** Scenarios, button pictures and accounts in one file. */
     fun backup(out: java.io.OutputStream) = java.util.zip.ZipOutputStream(out).use { zip ->
@@ -38,7 +38,7 @@ class Store(context: Context) {
             zip.closeEntry()
         }
         scenarios.listFiles().orEmpty().filter { it.extension == "json" }.forEach { add("scenarios/${it.name}", it.readBytes()) }
-        images.listFiles().orEmpty().filter { it.name.startsWith("tpl_") }.forEach { add("images/${it.name}", it.readBytes()) }
+        images.listFiles().orEmpty().filter { it.name.startsWith("tpl_") || it.name.startsWith("step_") }.forEach { add("images/${it.name}", it.readBytes()) }
         val saved = JSONObject()
         backupPrefs.forEach { key -> prefs.all[key]?.let { saved.put(key, it) } }
         add("prefs.json", saved.toString().toByteArray())
@@ -110,7 +110,16 @@ class Store(context: Context) {
     fun errorShot(bitmap: Bitmap, screenW: Int, screenH: Int) =
         png("err_${System.currentTimeMillis()}_${screenW}x$screenH", bitmap)
 
-    fun shots(): List<String> = images.listFiles().orEmpty().filter { !it.name.startsWith("tpl_") }
+    /** The whole screen as it looked when a step was recorded or first worked. */
+    fun stepShot(stepId: String): File? =
+        images.listFiles()?.firstOrNull { it.name.startsWith("step_${stepId}_") }
+
+    fun saveStepShot(stepId: String, bitmap: Bitmap, screenW: Int, screenH: Int) {
+        val f = File(images, "step_${stepId}_${screenW}x${screenH}_.jpg")
+        f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+    }
+
+    fun shots(): List<String> = images.listFiles().orEmpty().filter { !it.name.startsWith("tpl_") && !it.name.startsWith("step_") }
         .sortedByDescending { it.lastModified() }.map { it.absolutePath }
 
     fun saveReport(id: String, report: JSONObject) = File(reportDir, "$id.json").writeText(report.toString())
@@ -127,6 +136,8 @@ class Store(context: Context) {
         // Fresh templates may belong to an edit that is not saved yet.
         val old = System.currentTimeMillis() - 24 * 3600_000L
         files.filter { it.name.startsWith("tpl_") && it.lastModified() < old && !used.contains(it.name) }
+            .forEach { it.delete() }
+        files.filter { it.name.startsWith("step_") && it.lastModified() < old && !used.contains(it.name.split("_")[1]) }
             .forEach { it.delete() }
     }
 }

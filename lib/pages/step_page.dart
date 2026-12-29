@@ -47,7 +47,11 @@ class TargetEditor extends StatelessWidget {
     super.key,
     this.slot = 'target',
     this.label = 'Ожидание',
+    this.shot = '',
   });
+
+  /// The whole screen saved for this step, if any.
+  final String shot;
 
   final String slot;
   final String label;
@@ -56,7 +60,20 @@ class TargetEditor extends StatelessWidget {
   final VoidCallback changed;
 
   Future<void> pickImage(BuildContext context, Json target) async {
-    final p = await pickOnShot(context, 'Обведите кнопку');
+    final at = target['rect'] as List?;
+    final p = await pickOnShot(
+      context,
+      'Обведите кнопку',
+      first: shot,
+      mark: at == null
+          ? null
+          : Rect.fromLTWH(
+              (at[0] as num).toDouble(),
+              (at[1] as num).toDouble(),
+              (at[2] as num).toDouble(),
+              (at[3] as num).toDouble(),
+            ),
+    );
     if (p == null) return;
     final r = p.rect;
     final cut = await Bridge.map('crop', {
@@ -96,10 +113,13 @@ class TargetEditor extends StatelessWidget {
         }),
         if (t != null && mode == 'image') ...[
           if (image.isNotEmpty)
-            Image.file(
-              File(image),
-              height: 80,
-              errorBuilder: (_, _, _) => const Text('Картинка удалена'),
+            InkWell(
+              onTap: () => pickImage(context, t),
+              child: Image.file(
+                File(image),
+                height: 80,
+                errorBuilder: (_, _, _) => const Text('Картинка удалена'),
+              ),
             ),
           OutlinedButton(
             onPressed: () => pickImage(context, t),
@@ -182,6 +202,16 @@ class StepPage extends StatefulWidget {
 class _StepPageState extends State<StepPage> {
   void changed() => setState(() {});
 
+  String shot = '';
+
+  @override
+  void initState() {
+    super.initState();
+    Bridge.call<String>('stepShot', widget.step['id']).then((path) {
+      if (mounted) setState(() => shot = path ?? '');
+    });
+  }
+
   List<Widget> path(String key, String title) {
     final record = widget.recordFork;
     return [
@@ -220,6 +250,27 @@ class _StepPageState extends State<StepPage> {
           padding: const EdgeInsets.all(12),
           children: [
             Field(s, 'name', 'Название'),
+            if (shot.isNotEmpty) ...[
+              const Text('Экран этого шага (нажмите, чтобы приблизить):'),
+              InkWell(
+                onTap: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => Dialog(
+                    insetPadding: const EdgeInsets.all(8),
+                    child: InteractiveViewer(
+                      maxScale: 8,
+                      child: Image.file(File(shot)),
+                    ),
+                  ),
+                ),
+                child: Image.file(
+                  File(shot),
+                  height: 150,
+                  cacheHeight: 300,
+                  errorBuilder: (_, _, _) => const Text('Снимок удалён'),
+                ),
+              ),
+            ],
             Field(
               s,
               'delayMs',
@@ -238,7 +289,14 @@ class _StepPageState extends State<StepPage> {
               const Text(
                 'Выберите то, что видно только во время загрузки. Шаг дождётся, пока оно исчезнет.',
               ),
-              TargetEditor(s, changed, label: 'Признак загрузки'),
+              TargetEditor(s, changed, label: 'Признак загрузки', shot: shot),
+              Field(
+                s,
+                'appearSec',
+                'Сколько ждать начала загрузки, сек (0 — 8)',
+                number: true,
+                fallback: 0,
+              ),
               Field(
                 s,
                 'timeoutSec',
@@ -248,12 +306,13 @@ class _StepPageState extends State<StepPage> {
               ),
             ],
             if (type == 'if') ...[
-              TargetEditor(s, changed, label: 'Если на экране'),
+              TargetEditor(s, changed, label: 'Если на экране', shot: shot),
               TargetEditor(
                 s,
                 changed,
                 slot: 'other',
                 label: 'Признак пути «иначе» (необязательно)',
+                shot: shot,
               ),
               Field(
                 s,
@@ -289,7 +348,7 @@ class _StepPageState extends State<StepPage> {
                 ),
               ),
             if (waits) ...[
-              TargetEditor(s, changed),
+              TargetEditor(s, changed, shot: shot),
               if (type == 'gesture' && s['target'] != null)
                 toggle('soft', 'Выполнить, даже если картинка не найдена'),
               Field(
@@ -315,6 +374,23 @@ class _StepPageState extends State<StepPage> {
                 },
               ),
             ],
+            if (waits || type == 'waitGone' || type == 'if')
+              Choice(
+                'Как часто смотреть на экран',
+                '${s['checkMs'] ?? 0}',
+                const {
+                  '0': 'Автоматически',
+                  '150': 'Очень часто (0,15 с), больше нагрузка',
+                  '400': 'Часто (0,4 с)',
+                  '1000': 'Раз в секунду',
+                  '2000': 'Раз в 2 секунды',
+                  '5000': 'Раз в 5 секунд, меньше нагрузка',
+                },
+                (v) {
+                  s['checkMs'] = int.parse(v);
+                  changed();
+                },
+              ),
             if (type == 'gesture') ...[
               Field(s, 'repeat', 'Повторить раз', number: true, fallback: 1),
               Field(

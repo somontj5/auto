@@ -35,6 +35,9 @@ data class Target(
     /** RGB awaited at the point [rect] when [mode] is "color". */
     val color: Int = 0,
 ) {
+    /** Finding it means looking through the whole picture. */
+    val slow: Boolean get() = mode == "text" || (mode == "image" && anywhere)
+
     val visual: Boolean
         get() = when (mode) {
             "image" -> image.isNotEmpty()
@@ -93,6 +96,10 @@ data class Step(
     val no: List<Step> = emptyList(),
     /** Optional sign of the second path of a fork. */
     val other: Target? = null,
+    /** How often the screen is looked at while waiting, ms; 0 means automatically. */
+    val checkMs: Int = 0,
+    /** "waitGone": how long to wait for the loading to begin, seconds; 0 means 8. */
+    val appearSec: Int = 0,
 ) {
     val title: String get() = name.ifEmpty { type }
 
@@ -104,6 +111,7 @@ data class Step(
         .put("region", region.json()).put("soft", soft)
         .put("afterMs", afterMs).put("yes", JSONArray().also { a -> yes.forEach { a.put(it.toJson()) } })
         .put("no", JSONArray().also { a -> no.forEach { a.put(it.toJson()) } }).put("other", other?.toJson())
+        .put("checkMs", checkMs).put("appearSec", appearSec)
 
     companion object {
         fun from(o: JSONObject): Step {
@@ -116,7 +124,7 @@ data class Step(
                 o.optString("onTimeout", "default"), o.optJSONArray("branches").mapObjects { Branch.from(it) },
                 o.optJSONArray("region").ints(), o.optBoolean("soft"), o.optInt("afterMs"),
                 o.optJSONArray("yes").mapObjects { from(it) }, o.optJSONArray("no").mapObjects { from(it) },
-                Target.from(o.optJSONObject("other")))
+                Target.from(o.optJSONObject("other")), o.optInt("checkMs"), o.optInt("appearSec"))
         }
     }
 }
@@ -158,20 +166,26 @@ data class Scenario(
     val useAi: Boolean = true,
     val timeoutSec: Int = 60,
     val autoClose: Boolean = true,
+    /** What the scenario is for, in the person's words; told to the AI. */
+    val goal: String = "",
+    val aiAfterSec: Int = 15,
+    /** How many actions the AI may take while one button is awaited. */
+    val aiActions: Int = 6,
 ) {
     fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name)
         .put("steps", JSONArray().also { a -> steps.forEach { a.put(it.toJson()) } })
         .put("resetSteps", JSONArray().also { a -> resetSteps.forEach { a.put(it.toJson()) } })
         .put("popups", JSONArray().also { a -> popups.forEach { a.put(it.toJson()) } })
         .put("onError", onError).put("useAi", useAi).put("timeoutSec", timeoutSec)
-        .put("autoClose", autoClose)
+        .put("autoClose", autoClose).put("goal", goal).put("aiAfterSec", aiAfterSec).put("aiActions", aiActions)
 
     companion object {
         fun from(o: JSONObject): Scenario = Scenario(o.getString("id"), o.optString("name"),
             o.optJSONArray("steps").mapObjects { Step.from(it) },
             o.optJSONArray("resetSteps").mapObjects { Step.from(it) },
             o.optJSONArray("popups").mapObjects { Branch.from(it) },
-            o.optString("onError", "next"), o.optBoolean("useAi", true), o.optInt("timeoutSec", 60), o.optBoolean("autoClose", true))
+            o.optString("onError", "next"), o.optBoolean("useAi", true), o.optInt("timeoutSec", 60), o.optBoolean("autoClose", true),
+            o.optString("goal"), o.optInt("aiAfterSec", 15), o.optInt("aiActions", 6))
     }
 }
 

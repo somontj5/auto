@@ -36,7 +36,12 @@ private class FakePhone : Device {
     override fun launch(pkg: String) {}
     override fun readText(region: IntArray, screen: IntArray?) = "%,d".format(java.util.Locale.US, coins)
     override val aiAvailable get() = ai
-    override fun askAi(goal: String, target: Target?) = AiAction("tap", 9, 9, reason = "закрыть окно")
+    val tasks = ArrayList<AiTask>()
+    var answer: (AiTask) -> AiAction = { AiAction("tap", 9, 9, reason = "закрыть окно") }
+    override fun askAi(task: AiTask): AiAction {
+        tasks.add(task)
+        return answer(task)
+    }
     override fun landmark(x: Int, y: Int) = Target("text", text = "cross")
     override fun screenSize() = intArrayOf(720, 1440)
     override fun review(problem: String): Review = Review.Fail("человек: $problem")
@@ -47,6 +52,8 @@ private class FakePhone : Device {
 private fun text(t: String) = Target("text", text = t)
 private fun tap(x: Int, t: String, retap: Boolean = false, until: Boolean = false) =
     Step(name = t, target = text(t), strokes = listOf(Stroke.tap(x, 0)), retap = retap, untilNext = until)
+/** A window that is cheap to look for, like the recorded optional windows. */
+private fun quick(t: String) = Target("image", image = t, text = t, anywhere = false)
 private val region = intArrayOf(0, 0, 10, 10)
 private val before = Step(type = "coinsBefore", region = region)
 private val after = Step(type = "coinsAfter", region = region)
@@ -81,11 +88,11 @@ class EngineTest {
         phone.visibleAt["play"] = 0
         phone.visibleAt["ad"] = 0
         phone.onTap = { if (it == 7) phone.visibleAt.remove("ad") }
-        val ad = Branch(name = "ad", target = text("ad"), steps = listOf(tap(7, "ad")))
+        val ad = Branch(name = "ad", target = quick("ad"), steps = listOf(tap(7, "ad").copy(target = quick("ad"))))
         run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(ad)))
         assertEquals(listOf(7, 1), phone.taps)
         phone.visibleAt["bad"] = 0
-        val bad = Branch(name = "bad", target = text("bad"), then = "fail", message = "Неверный пароль")
+        val bad = Branch(name = "bad", target = quick("bad"), then = "fail", message = "Неверный пароль")
         val r = run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(bad)))
         assertEquals("Неверный пароль", r.reason)
     }
@@ -219,7 +226,7 @@ class EngineTest {
         phone.visibleAt["play"] = 3_000
         phone.visibleAt["ad"] = 3_000
         phone.onTap = { if (it == 7) phone.visibleAt.remove("ad") }
-        val ad = Branch(name = "ad", target = text("ad"), steps = listOf(tap(7, "ad")))
+        val ad = Branch(name = "ad", target = quick("ad"), steps = listOf(tap(7, "ad").copy(target = quick("ad"))))
         run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(ad)))
         assertEquals(listOf(7, 1), phone.taps)
     }
@@ -259,7 +266,7 @@ class EngineTest {
     @Test fun windowThatDoesNotCloseDoesNotFailTheAccount() {
         phone.visibleAt["ad"] = 0
         phone.visibleAt["play"] = 0
-        val ad = Branch(name = "ad", target = text("ad"), steps = listOf(tap(7, "ad")))
+        val ad = Branch(name = "ad", target = quick("ad"), steps = listOf(tap(7, "ad").copy(target = quick("ad"))))
         val r = run(Scenario(steps = listOf(tap(1, "play"), tap(2, "play")), popups = listOf(ad), timeoutSec = 5))
         assertEquals("unchecked", r.status)
         assertEquals(3, phone.taps.count { it == 7 })
@@ -270,7 +277,7 @@ class EngineTest {
         phone.visibleAt["ad"] = 0
         phone.visibleAt["play"] = 0
         phone.onTap = { if (it == 7) phone.visibleAt.remove("ad") }
-        val ad = Branch(name = "ad", target = text("ad"), steps = listOf(tap(7, "ad"), tap(8, "never")))
+        val ad = Branch(name = "ad", target = quick("ad"), steps = listOf(tap(7, "ad").copy(target = quick("ad")), tap(8, "never")))
         val r = run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(ad)))
         assertEquals("unchecked", r.status)
         assertEquals(listOf(7, 1), phone.taps)
@@ -286,5 +293,34 @@ class EngineTest {
         assertEquals(0x20C040, Target.from(c.toJson())!!.color)
         assertTrue(colorClose(0x20C040, 0x30B050, 0.88))
         assertFalse(colorClose(0x20C040, 0xC02040, 0.88))
+    }
+
+    @Test fun aiActsSeveralTimesAndSeesTheWholePlan() {
+        phone.ai = true
+        phone.onTap = { if (it == 9 && phone.taps.size == 3) phone.visibleAt["play"] = phone.time }
+        val r = run(Scenario(steps = listOf(tap(1, "play")), goal = "собрать монеты", aiAfterSec = 2))
+        assertEquals("unchecked", r.status)
+        assertEquals(listOf(9, 9, 9, 1), phone.taps)
+        assertEquals("собрать монеты", phone.tasks[0].goal)
+        assertTrue(phone.tasks[0].plan.contains("1. play"))
+        assertEquals(2, phone.tasks[2].tried.size)
+    }
+
+    @Test fun aiCanJumpToAnotherStep() {
+        phone.ai = true
+        phone.visibleAt["a"] = 0
+        phone.visibleAt["c"] = 0
+        phone.answer = { AiAction("goto", step = 3) }
+        run(Scenario(steps = listOf(tap(1, "a"), tap(2, "b"), tap(3, "c")), aiAfterSec = 2))
+        assertEquals(listOf(1, 3), phone.taps)
+    }
+
+    @Test fun buttonAtItsPlaceIsTappedWithoutDelay() {
+        phone.visibleAt["play"] = 0
+        var at = -1L
+        phone.onTap = { at = phone.time }
+        val far = Branch(name = "far", target = text("far"), steps = listOf(tap(7, "far")))
+        run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(far)))
+        assertEquals(0L, at)
     }
 }

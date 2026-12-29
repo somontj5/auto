@@ -9,6 +9,9 @@ import kotlin.math.sqrt
 class Gray(val w: Int, val h: Int, val px: IntArray) {
     fun get(x: Int, y: Int) = px[y * w + x]
 
+    /** Kept, because every whole-screen search of one frame needs the same small copy. */
+    val smaller: Gray by lazy { half() }
+
     fun half(): Gray {
         val nw = w / 2
         val nh = h / 2
@@ -91,7 +94,7 @@ object Matcher {
         // Button pictures are searched at quarter size first: about 16 times less work on a weak phone.
         val quarter = tpl.w >= 56 && tpl.h >= 56
         val factor = if (quarter) 4 else 2
-        val small = if (quarter) img.half().half() else img.half()
+        val small = if (quarter) img.smaller.smaller else img.smaller
         val st = Template(if (quarter) tpl.half().half() else tpl.half())
         val keep = if (quarter) 16 else 8
         val top = ArrayList<Match>()

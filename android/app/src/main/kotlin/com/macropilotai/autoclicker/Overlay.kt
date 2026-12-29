@@ -100,16 +100,41 @@ class Overlay(private val service: MacroService) {
         }
         manager.addView(box, p)
         panel = box
+        // A place dragged to in portrait can be below the screen of a landscape game.
+        box.post { keepOnScreen() }
     }
+
+    /** Also called after the screen turns and when another window opens. */
+    fun keepOnScreen() {
+        val view = panel ?: return
+        val p = view.layoutParams as? WindowManager.LayoutParams ?: return
+        val most = (CaptureService.screenSize(service).y - view.height).coerceAtLeast(0)
+        val y = p.y.coerceIn(0, most)
+        if (view.parent == null) {
+            drop(view)
+            runCatching { manager.addView(view, p) }
+        } else if (y != p.y) {
+            p.y = y
+            panelY = y
+            runCatching { manager.updateViewLayout(view, p) }
+        }
+    }
+
+    private fun prefs() = service.getSharedPreferences("macro", android.content.Context.MODE_PRIVATE)
 
     fun showIdle() {
         closeRecorder()
         status("")
+        // Remembered, so that the panel returns when the phone restarts the service.
+        prefs().edit().putBoolean("panel", true).apply()
         show(
             button("▶ Пуск") { Controller.start().takeIf { it.isNotEmpty() }?.let { status(it) } },
             button("● Запись") { Controller.startRecording(false) },
             button("Снимок") { snapshot() },
-            button("✕") { remove() },
+            button("✕") {
+                prefs().edit().putBoolean("panel", false).apply()
+                remove()
+            },
         )
     }
 
@@ -184,11 +209,11 @@ class Overlay(private val service: MacroService) {
             pause.text = if (off) "Продолжить" else "Пауза записи"
         }
         // The panel is added after the recording layer so that it stays on top.
-        show(
+        val on = prefs()
+        show(*listOfNotNull(
             button("✓ Готово") { Controller.finishRecording() },
             button("Логин") { Controller.recordVariable("{login}") },
             button("Пароль") { Controller.recordVariable("{password}") },
-            button("Ждать появл.") { view.selectArea("appear") },
             button("Конец загр.") { view.selectArea("gone") },
             button("Развилка") { view.selectArea("fork") },
             button("Необяз. клик") {
@@ -200,10 +225,12 @@ class Overlay(private val service: MacroService) {
                 status("Нажмите на точку: при запуске программа дождётся этого цвета и нажмёт")
             },
             button("Монеты") { view.selectArea("coins") },
-            button("Ждать 3с") { Controller.recordPause() },
-            smart,
+            // Rarely needed buttons are switched on in the settings.
+            if (on.getBoolean("btnAppear", false)) button("Ждать появл.") { view.selectArea("appear") } else null,
+            if (on.getBoolean("btnPause", false)) button("Ждать 3с") { Controller.recordPause() } else null,
+            if (on.getBoolean("btnSmart", false)) smart else null,
             pause,
-        )
+        ).toTypedArray())
     }
 
     private fun smartLabel() = if (Controller.smart) "Умно: да" else "Умно: нет"

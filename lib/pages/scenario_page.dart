@@ -177,6 +177,30 @@ class _ScenarioPageState extends State<ScenarioPage>
                     changed();
                   },
                 ),
+                Field(
+                  s,
+                  'goal',
+                  'Цель сценария для ИИ',
+                  hint:
+                      'Например: войти в аккаунт, добыть в шахте, дойти до сундука и забрать монеты. Названия шагов ИИ тоже читает.',
+                  onChanged: save,
+                ),
+                Field(
+                  s,
+                  'aiAfterSec',
+                  'Звать ИИ, если кнопки нет столько секунд',
+                  number: true,
+                  fallback: 15,
+                  onChanged: save,
+                ),
+                Field(
+                  s,
+                  'aiActions',
+                  'Сколько действий ИИ может сделать на одном шаге',
+                  number: true,
+                  fallback: 6,
+                  onChanged: save,
+                ),
               ]),
             ],
           ),

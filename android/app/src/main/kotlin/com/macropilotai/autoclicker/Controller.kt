@@ -202,6 +202,7 @@ object Controller {
         teach = teachMode
         live = false
         recording = true
+        if (!store.prefs.getBoolean("btnSmart", false)) smart = true
         recorded.clear()
         optional.clear()
         optionalNext = false
@@ -354,6 +355,7 @@ object Controller {
         val step = Step(name = if (isTap) "Нажатие" else "Жест", target = target, strokes = strokes,
             screen = intArrayOf(screen.x, screen.y), delayMs = if (target == null || soft) gap else 0,
             retap = target != null && !soft, soft = soft, timeoutSec = timeoutSec)
+        keepShot(step.id, CaptureService.instance?.frame(), screen.x, screen.y)
         if (asOptional && target == null) {
             overlay()?.status("Не сохранено: нажмите на заметный крестик или кнопку")
         } else if (asOptional && target != null) {
@@ -373,6 +375,11 @@ object Controller {
             lastStepAt = SystemClock.elapsedRealtime()
             android.os.Handler(service.mainLooper).post { overlay?.passThrough(false) }
         }
+    }
+
+    /** Compressing takes a moment on a weak phone, so not on the thread that receives the touches. */
+    private fun keepShot(stepId: String, frame: android.graphics.Bitmap?, w: Int, h: Int) {
+        if (frame != null) thread { runCatching { store.saveStepShot(stepId, frame, w, h) } }
     }
 
     fun recordVariable(variable: String) {
@@ -408,12 +415,14 @@ object Controller {
         val crop = android.graphics.Bitmap.createBitmap(frame, l, t,
             (area[2] * scale).toInt().coerceIn(8, frame.width - l), (area[3] * scale).toInt().coerceIn(8, frame.height - t))
         val sign = Target("image", image = store.template(crop), rect = area)
-        add(when (kind) {
+        val step = when (kind) {
             "gone" -> Step(type = "waitGone", name = "Конец загрузки", afterMs = 3000,
                 target = sign.copy(anywhere = false, threshold = 0.8))
             "fork" -> Step(type = "if", name = "Развилка", target = sign)
             else -> Step(type = "waitFor", name = "Ждать появления", target = sign, afterMs = 3000)
-        })
+        }
+        add(step)
+        keepShot(step.id, frame, screen.x, screen.y)
         lastStepAt = SystemClock.elapsedRealtime()
         if (kind == "fork") toast("Пути «да» и «иначе» заполните в приложении")
     }

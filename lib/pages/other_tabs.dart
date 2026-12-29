@@ -395,6 +395,9 @@ class _SettingsTabState extends State<SettingsTab> {
       'aiHint',
       'askMinutes',
       'log',
+      'btnAppear',
+      'btnPause',
+      'btnSmart',
     ])
       if (prefs![k] != null) k: prefs![k],
   });
@@ -446,6 +449,30 @@ class _SettingsTabState extends State<SettingsTab> {
           'ИИ вызывается только при сбое. Ему отправляется снимок экрана игры. '
           'Ключ и пароли хранятся только на телефоне, без шифрования.',
         ),
+        const Divider(),
+        const Text('Дополнительные кнопки на панели записи'),
+        for (final (key, title, about) in const [
+          (
+            'btnAppear',
+            'Ждать появл.',
+            'Обвести то, чего надо дождаться, ничего не нажимая',
+          ),
+          ('btnPause', 'Ждать 3с', 'Добавить простую паузу 3 секунды'),
+          (
+            'btnSmart',
+            'Умно: да/нет',
+            '«Нет» записывает нажатия без картинок, только по месту и времени',
+          ),
+        ])
+          SwitchListTile(
+            title: Text(title),
+            subtitle: Text(about),
+            value: p[key] == true,
+            onChanged: (v) {
+              setState(() => p[key] = v);
+              store();
+            },
+          ),
         const Divider(),
         SwitchListTile(
           title: const Text('Журнал действий'),

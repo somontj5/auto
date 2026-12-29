@@ -61,6 +61,7 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
                 "shots" -> result.success(store.shots())
+                "stepShot" -> result.success(store.stepShot(call.arguments as String)?.path ?: "")
                 "crop" -> result.success(crop(call.argument<String>("path")!!, call.argument<List<Int>>("rect")!!,
                     call.argument<List<Int>>("screen")!!))
                 "pixel" -> result.success(pixel(call.argument<String>("path")!!, call.argument<List<Int>>("at")!!,

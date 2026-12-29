@@ -41,6 +41,9 @@ Json newScenario(String name) => {
   'useAi': true,
   'timeoutSec': 60,
   'autoClose': true,
+  'goal': '',
+  'aiAfterSec': 15,
+  'aiActions': 6,
 };
 
 /// The list stored under [key], converted in place so that edits are kept.

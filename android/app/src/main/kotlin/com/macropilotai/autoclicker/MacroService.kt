@@ -30,9 +30,17 @@ class MacroService : AccessibilityService() {
         instance = this
         Controller.init(this)
         overlay = Overlay(this)
+        if (getSharedPreferences("macro", MODE_PRIVATE).getBoolean("panel", false)) overlay?.showIdle()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        main.postDelayed({ overlay?.keepOnScreen() }, 500)
+    }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        overlay?.keepOnScreen()
+    }
     override fun onInterrupt() {}
 
     override fun onDestroy() {

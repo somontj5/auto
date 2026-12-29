@@ -12,7 +12,11 @@ private class FakePhone : Device {
     val typed = ArrayList<String>()
     var onTap: (Int) -> Unit = {}
     override fun now() = time
-    override fun sleep(ms: Long) { time += ms }
+    var onSleep: () -> Unit = {}
+    override fun sleep(ms: Long) {
+        time += ms
+        onSleep()
+    }
     override val stopped = false
     override fun refresh() {}
     override fun locate(target: Target): Found? =
@@ -186,6 +190,56 @@ class EngineTest {
         assertEquals("unchecked", r.status)
         assertEquals(listOf(8), phone.taps)
         assertTrue(at >= 70_000)
+    }
+
+    @Test fun forkTakesOnePathAndGoesOn() {
+        val fork = Step(type = "if", target = text("offer"), yes = listOf(tap(2, "offer")), no = listOf(tap(3, "play")))
+        val s = Scenario(steps = listOf(fork, tap(4, "play")))
+        phone.visibleAt["play"] = 0
+        run(s)
+        assertEquals(listOf(3, 4), phone.taps)
+        phone.taps.clear()
+        phone.visibleAt["offer"] = 0
+        run(s)
+        assertEquals(listOf(2, 4), phone.taps)
+        assertEquals(s.toJson().toString(), Scenario.from(s.toJson()).toJson().toString())
+    }
+
+    @Test fun waitsForLoadingToEndAndThenPauses() {
+        phone.visibleAt["loading"] = 2_000
+        phone.visibleAt["play"] = 0
+        var at = 0L
+        phone.onTap = { at = phone.time }
+        phone.onSleep = { if (phone.time >= 30_000) phone.visibleAt.remove("loading") }
+        run(Scenario(steps = listOf(Step(type = "waitGone", target = text("loading"), afterMs = 4000), tap(1, "play"))))
+        assertTrue(at >= 34_000)
+    }
+
+    @Test fun windowAppearingTogetherWithTheButtonIsClosedFirst() {
+        phone.visibleAt["play"] = 3_000
+        phone.visibleAt["ad"] = 3_000
+        phone.onTap = { if (it == 7) phone.visibleAt.remove("ad") }
+        val ad = Branch(name = "ad", target = text("ad"), steps = listOf(tap(7, "ad")))
+        run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(ad)))
+        assertEquals(listOf(7, 1), phone.taps)
+    }
+
+    @Test fun rewindGoesOneStepBackOrToTheStart() {
+        for ((to, expected) in listOf("previous" to listOf(1, 2, 2, 3), "start" to listOf(1, 2, 1, 2, 3))) {
+            phone.taps.clear()
+            for (name in listOf("a", "b", "c")) phone.visibleAt[name] = 0
+            phone.visibleAt.remove("c")
+            val runner = Runner(phone, Scenario(steps = listOf(tap(1, "a"), tap(2, "b"), tap(3, "c")))) {}
+            var asked = false
+            phone.onTap = {
+                if (it == 2 && !asked) {
+                    asked = true
+                    runner.rewind(to)
+                } else if (it == 2) phone.visibleAt["c"] = phone.time
+            }
+            runner.runAccount(Account("bob", "pw"))
+            assertEquals(expected, phone.taps)
+        }
     }
 
     @Test fun coinsAndJson() {

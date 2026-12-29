@@ -10,7 +10,9 @@ const stepTypes = {
   'gesture': 'Нажатие или свайп',
   'text': 'Ввод текста',
   'wait': 'Пауза',
-  'waitFor': 'Только ждать (без нажатия)',
+  'waitFor': 'Ждать появления (без нажатия)',
+  'waitGone': 'Ждать конец загрузки',
+  'if': 'Развилка: если … иначе',
   'coinsBefore': 'Прочитать монеты до',
   'coinsAfter': 'Проверить монеты после',
   'back': 'Кнопка «Назад»',
@@ -29,6 +31,7 @@ Future<Json?> createStep(BuildContext context) async {
   if (type == null || !context.mounted) return null;
   final step = <String, dynamic>{'id': newId(), 'type': type};
   if (type == 'wait') step['delayMs'] = 3000;
+  if (type == 'waitFor' || type == 'waitGone') step['afterMs'] = 3000;
   if (type == 'gesture' && !await pickGesture(context, step)) return null;
   if (!context.mounted) return null;
   if (type == 'coinsBefore' || type == 'coinsAfter') {
@@ -54,11 +57,20 @@ Future<Json?> createStep(BuildContext context) async {
 
 /// Editable list of steps. [record] starts recording at the given position.
 class StepList extends StatelessWidget {
-  const StepList(this.steps, this.changed, {super.key, this.record});
+  const StepList(
+    this.steps,
+    this.changed, {
+    super.key,
+    this.record,
+    this.recordFork,
+  });
 
   final List<Json> steps;
   final VoidCallback changed;
   final void Function(int index, {bool replace})? record;
+
+  /// Records into a path of a fork, the section is `if:ID:yes|no`.
+  final void Function(String section, int index, bool replace)? recordFork;
 
   Future<void> menu(BuildContext context, String action, int i) async {
     switch (action) {
@@ -150,7 +162,9 @@ class StepList extends StatelessWidget {
           onTap: () async {
             await Navigator.push(
               context,
-              MaterialPageRoute<void>(builder: (_) => StepPage(s)),
+              MaterialPageRoute<void>(
+                builder: (_) => StepPage(s, recordFork: recordFork),
+              ),
             );
             changed();
           },

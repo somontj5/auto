@@ -19,6 +19,7 @@ import kotlin.math.min
 
 class MainActivity : FlutterActivity() {
     private var captureResult: MethodChannel.Result? = null
+    private var fileResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -63,6 +64,20 @@ class MainActivity : FlutterActivity() {
                 "crop" -> result.success(crop(call.argument<String>("path")!!, call.argument<List<Int>>("rect")!!,
                     call.argument<List<Int>>("screen")!!))
                 "reports" -> result.success(store.reports())
+                "log" -> result.success(if (store.logFile.exists()) store.logFile.readText().takeLast(30_000) else "")
+                "clearLog" -> {
+                    store.logFile.delete()
+                    result.success(null)
+                }
+                "backup", "restore" -> {
+                    fileResult = result
+                    val save = call.method == "backup"
+                    val intent = Intent(if (save) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType(if (save) "application/zip" else "*/*")
+                    if (save) intent.putExtra(Intent.EXTRA_TITLE, "macropilot-backup.zip")
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(intent, if (save) 8 else 9)
+                }
                 "apps" -> result.success(apps())
                 "getPrefs" -> result.success(store.prefs.all)
                 "setPrefs" -> {
@@ -126,6 +141,21 @@ class MainActivity : FlutterActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 8 || requestCode == 9) {
+            val uri = data?.data
+            val message = if (resultCode != Activity.RESULT_OK || uri == null) "Отменено" else runCatching {
+                if (requestCode == 8) {
+                    Controller.store.backup(contentResolver.openOutputStream(uri)!!)
+                    "Настройки сохранены в файл"
+                } else {
+                    Controller.store.restore(contentResolver.openInputStream(uri)!!)
+                    "Настройки восстановлены"
+                }
+            }.getOrElse { "Ошибка: ${it.message}" }
+            fileResult?.success(message)
+            fileResult = null
+            return
+        }
         if (requestCode != 7) return
         val ok = resultCode == Activity.RESULT_OK && data != null
         if (ok) {

@@ -24,6 +24,7 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -39,9 +40,9 @@ fun Bitmap.gray(): Gray {
 }
 
 /** A square around the point, used as the picture of a button. Null when the area is flat. */
-fun buttonPicture(frame: Bitmap, x: Int, y: Int, screenW: Int): Pair<Bitmap, IntArray>? {
+fun buttonPicture(frame: Bitmap, x: Int, y: Int, screenW: Int, size: Double = 0.06): Pair<Bitmap, IntArray>? {
     val scale = frame.width.toDouble() / screenW
-    val r = max(8, (min(frame.width, frame.height) * 0.06).toInt())
+    val r = max(8, (min(frame.width, frame.height) * size).toInt())
     val l = ((x * scale).toInt() - r).coerceIn(0, max(0, frame.width - 2 * r))
     val t = ((y * scale).toInt() - r).coerceIn(0, max(0, frame.height - 2 * r))
     val crop = Bitmap.createBitmap(frame, l, t, min(2 * r, frame.width - l), min(2 * r, frame.height - t))
@@ -79,6 +80,8 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     private val templates = HashMap<String, Gray?>()
     // A still screen (loading, lag) gives the same frame: do not search it again.
     private val found = HashMap<Target, Found?>()
+    private val scores = HashMap<Target, Int>()
+    private val lines = ArrayDeque<String>()
     private val reader = lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val recognizer by reader
 
@@ -135,6 +138,13 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         return result
     }
 
+    override fun describe(target: Target): String = when {
+        grayOf == null && frame() == null -> "Нет картинки экрана: включите захват заново"
+        target.mode == "image" -> scores[target]?.let { "Похоже на $it% (нужно ${(target.threshold * 100).toInt()}%)" } ?: ""
+        target.mode == "text" -> "Ищу текст «${target.text}»"
+        else -> "Ищу элемент Android"
+    }
+
     private fun search(target: Target): Found? {
         if (target.mode == "element") {
             return service.findElement(target.nodeId, target.nodeText, target.nodeDesc)?.let { offset(target, it) }
@@ -151,8 +161,10 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         val tpl = templates.getOrPut(target.image) { BitmapFactory.decodeFile(target.image)?.gray() } ?: return null
         val img = gray ?: frame.gray().also { gray = it }
         val r = target.rect ?: intArrayOf(0, 0, 0, 0)
-        val m = Matcher.find(img, tpl, (r[0] * scale).roundToInt(), (r[1] * scale).roundToInt(),
-            target.threshold, target.anywhere || target.rect == null) ?: return null
+        val match = Matcher.find(img, tpl, (r[0] * scale).roundToInt(), (r[1] * scale).roundToInt(),
+            target.threshold, target.anywhere || target.rect == null)
+        scores[target] = (Matcher.lastScore * 100).toInt().coerceAtLeast(0)
+        val m = match ?: return null
         if (target.rect == null) return Found()
         return Found((m.x / scale).roundToInt() - r[0], (m.y / scale).roundToInt() - r[1])
     }
@@ -171,7 +183,14 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         val overlay = service.overlay
         val covered = overlay?.covers(moved) == true
         if (covered) overlay?.passThrough(true)
-        service.perform(moved)
+        val accepted = service.perform(moved)
+        val from = moved.firstOrNull()?.points?.firstOrNull()
+        val to = moved.firstOrNull()?.points?.lastOrNull()
+        if (from != null && to != null) {
+            val tap = abs(from[0] - to[0]) + abs(from[1] - to[1]) < 30
+            status((if (tap) "Нажал ${from[0]},${from[1]}" else "Свайп ${from[0]},${from[1]} → ${to[0]},${to[1]}") +
+                if (accepted) "" else " — телефон не принял жест")
+        }
         if (covered) overlay?.passThrough(false)
     }
 
@@ -179,6 +198,7 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         hold()
         val ok = Keyboard.instance?.type(text) == true || service.setFocusedText(text)
         // Let the field close before the next tap, otherwise the password can land in the login field.
+        status(if (ok) "Текст введён" else "Поле ввода не открыто")
         if (ok) sleep(600)
         return ok
     }
@@ -280,7 +300,12 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
 
     override fun review(problem: String): Review = Controller.review(problem)
     override fun status(text: String) {
-        service.overlay?.status(text)
+        if (!store.logging) return
+        store.log(text)
+        // The last three lines stay on screen.
+        lines.addLast(text)
+        while (lines.size > 3) lines.removeFirst()
+        service.overlay?.status(lines.joinToString("\n"))
     }
 
     override fun errorShot(): String = frame()?.let { store.errorShot(it, screen().x, screen().y) } ?: ""

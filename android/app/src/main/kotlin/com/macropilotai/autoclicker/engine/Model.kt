@@ -83,6 +83,13 @@ data class Step(
     val region: IntArray? = null,
     /** The picture only tells that loading is over: the step runs even if it is never found. */
     val soft: Boolean = false,
+    /** Extra pause after the step is done. */
+    val afterMs: Int = 0,
+    /** A fork ("if" step): [yes] runs when [target] is seen, else [no]; then both paths go on together. */
+    val yes: List<Step> = emptyList(),
+    val no: List<Step> = emptyList(),
+    /** Optional sign of the second path of a fork. */
+    val other: Target? = null,
 ) {
     val title: String get() = name.ifEmpty { type }
 
@@ -92,6 +99,8 @@ data class Step(
         .put("repeat", repeat).put("intervalMs", intervalMs).put("untilNext", untilNext).put("retap", retap)
         .put("onTimeout", onTimeout).put("branches", JSONArray().also { a -> branches.forEach { a.put(it.toJson()) } })
         .put("region", region.json()).put("soft", soft)
+        .put("afterMs", afterMs).put("yes", JSONArray().also { a -> yes.forEach { a.put(it.toJson()) } })
+        .put("no", JSONArray().also { a -> no.forEach { a.put(it.toJson()) } }).put("other", other?.toJson())
 
     companion object {
         fun from(o: JSONObject): Step {
@@ -102,10 +111,19 @@ data class Step(
                 o.optJSONArray("screen").ints(), o.optString("value"), o.optInt("delayMs"), o.optInt("timeoutSec"),
                 o.optInt("repeat", 1), o.optInt("intervalMs", 400), o.optBoolean("untilNext"), o.optBoolean("retap"),
                 o.optString("onTimeout", "default"), o.optJSONArray("branches").mapObjects { Branch.from(it) },
-                o.optJSONArray("region").ints(), o.optBoolean("soft"))
+                o.optJSONArray("region").ints(), o.optBoolean("soft"), o.optInt("afterMs"),
+                o.optJSONArray("yes").mapObjects { from(it) }, o.optJSONArray("no").mapObjects { from(it) },
+                Target.from(o.optJSONObject("other")))
         }
     }
 }
+
+/** Applies [change] to every step, including the steps inside forks. */
+fun List<Step>.deep(change: (Step) -> Step): List<Step> =
+    map { change(it.copy(yes = it.yes.deep(change), no = it.no.deep(change))) }
+
+fun List<Step>.anyDeep(test: (Step) -> Boolean): Boolean =
+    any { test(it) || it.yes.anyDeep(test) || it.no.anyDeep(test) }
 
 data class Branch(
     val id: String = newId(),

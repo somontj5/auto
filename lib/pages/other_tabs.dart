@@ -389,9 +389,23 @@ class _SettingsTabState extends State<SettingsTab> {
   }
 
   void store() => Bridge.setPrefs({
-    for (final k in ['geminiKey', 'geminiModel', 'aiHint', 'askMinutes'])
+    for (final k in [
+      'geminiKey',
+      'geminiModel',
+      'aiHint',
+      'askMinutes',
+      'log',
+    ])
       if (prefs![k] != null) k: prefs![k],
   });
+
+  Future<void> file(String method) async {
+    final message = await Bridge.call<String>(method);
+    final p = await Bridge.prefs();
+    if (!mounted) return;
+    setState(() => prefs = p);
+    toast(context, message ?? 'Отменено');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -432,7 +446,89 @@ class _SettingsTabState extends State<SettingsTab> {
           'ИИ вызывается только при сбое. Ему отправляется снимок экрана игры. '
           'Ключ и пароли хранятся только на телефоне, без шифрования.',
         ),
+        const Divider(),
+        SwitchListTile(
+          title: const Text('Журнал действий'),
+          subtitle: const Text('Строки внизу экрана и запись в память'),
+          value: p['log'] != false,
+          onChanged: (v) {
+            setState(() => p['log'] = v);
+            store();
+          },
+        ),
+        OutlinedButton(
+          onPressed: () => Navigator.push(
+            context,
+            MaterialPageRoute<void>(builder: (_) => const LogPage()),
+          ),
+          child: const Text('Открыть журнал'),
+        ),
+        const Divider(),
+        const Text(
+          'Сценарии, картинки кнопок и аккаунты (с паролями) одним файлом. '
+          'Сохраните перед удалением приложения.',
+        ),
+        OutlinedButton(
+          onPressed: () => file('backup'),
+          child: const Text('Сохранить в файл'),
+        ),
+        OutlinedButton(
+          onPressed: () => file('restore'),
+          child: const Text('Восстановить из файла'),
+        ),
       ],
     );
   }
+}
+
+class LogPage extends StatefulWidget {
+  const LogPage({super.key});
+
+  @override
+  State<LogPage> createState() => _LogPageState();
+}
+
+class _LogPageState extends State<LogPage> {
+  String text = '';
+
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load() async {
+    final log = await Bridge.call<String>('log') ?? '';
+    if (mounted) setState(() => text = log);
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(
+      title: const Text('Журнал'),
+      actions: [
+        IconButton(
+          tooltip: 'Копировать',
+          icon: const Icon(Icons.copy),
+          onPressed: () => Clipboard.setData(ClipboardData(text: text)),
+        ),
+        IconButton(
+          tooltip: 'Очистить',
+          icon: const Icon(Icons.delete_outline),
+          onPressed: () async {
+            await Bridge.call('clearLog');
+            await load();
+          },
+        ),
+      ],
+    ),
+    body: SafeArea(
+      child: SingleChildScrollView(
+        // The newest lines are at the bottom.
+        reverse: true,
+        padding: const EdgeInsets.all(8),
+        child: SelectableText(text.isEmpty ? 'Пока пусто' : text),
+      ),
+    ),
+  );
 }

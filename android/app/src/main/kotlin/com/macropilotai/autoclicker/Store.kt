@@ -16,6 +16,61 @@ class Store(context: Context) {
     private val images = File(context.filesDir, "images").apply { mkdirs() }
     private val reportDir = File(context.filesDir, "reports").apply { mkdirs() }
 
+    val logFile = File(context.filesDir, "log.txt")
+    val logging get() = prefs.getBoolean("log", true)
+
+    @Synchronized
+    fun log(text: String) {
+        if (!logging) return
+        // Keep only the recent half when the file grows: weak phones have little storage.
+        if (logFile.length() > 150_000) logFile.writeText(logFile.readText().takeLast(60_000))
+        val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        logFile.appendText("$time $text\n")
+    }
+
+    private val backupPrefs = listOf("accounts", "selected", "aiHint", "geminiModel", "skipDone", "askMinutes", "log")
+
+    /** Scenarios, button pictures and accounts in one file. */
+    fun backup(out: java.io.OutputStream) = java.util.zip.ZipOutputStream(out).use { zip ->
+        fun add(name: String, bytes: ByteArray) {
+            zip.putNextEntry(java.util.zip.ZipEntry(name))
+            zip.write(bytes)
+            zip.closeEntry()
+        }
+        scenarios.listFiles().orEmpty().filter { it.extension == "json" }.forEach { add("scenarios/${it.name}", it.readBytes()) }
+        images.listFiles().orEmpty().filter { it.name.startsWith("tpl_") }.forEach { add("images/${it.name}", it.readBytes()) }
+        val saved = JSONObject()
+        backupPrefs.forEach { key -> prefs.all[key]?.let { saved.put(key, it) } }
+        add("prefs.json", saved.toString().toByteArray())
+    }
+
+    fun restore(input: java.io.InputStream) = java.util.zip.ZipInputStream(input).use { zip ->
+        var count = 0
+        while (true) {
+            val entry = zip.nextEntry ?: break
+            val name = File(entry.name).name
+            when {
+                entry.name.startsWith("scenarios/") -> File(scenarios, name).writeBytes(zip.readBytes())
+                entry.name.startsWith("images/") -> File(images, name).writeBytes(zip.readBytes())
+                entry.name == "prefs.json" -> {
+                    val saved = JSONObject(String(zip.readBytes()))
+                    val edit = prefs.edit()
+                    saved.keys().forEach { k ->
+                        when (val v = saved.get(k)) {
+                            is Boolean -> edit.putBoolean(k, v)
+                            is Int -> edit.putInt(k, v)
+                            is String -> edit.putString(k, v)
+                        }
+                    }
+                    edit.apply()
+                }
+                else -> continue
+            }
+            count++
+        }
+        require(count > 0) { "Это не файл настроек MacroPilot" }
+    }
+
     private fun read(f: File) = runCatching { JSONObject(f.readText()) }.getOrNull()
 
     fun list(): List<Scenario> = scenarios.listFiles().orEmpty()

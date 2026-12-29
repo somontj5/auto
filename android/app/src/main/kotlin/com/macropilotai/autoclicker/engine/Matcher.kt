@@ -38,6 +38,11 @@ class Gray(val w: Int, val h: Int, val px: IntArray) {
 class Match(val x: Int, val y: Int, val score: Double)
 
 object Matcher {
+    /** Best similarity seen by the last search, for the log. */
+    @Volatile
+    var lastScore = 0.0
+        private set
+
     private class Template(val g: Gray) {
         val mean = g.px.average()
         val dev = DoubleArray(g.px.size) { g.px[it] - mean }
@@ -80,6 +85,7 @@ object Matcher {
         if (tpl.w > img.w || tpl.h > img.h || tpl.w < 4 || tpl.h < 4) return null
         val t = Template(tpl)
         val near = window(img, t, nearX, nearY, 6)
+        lastScore = near.score
         if (near.score >= threshold) return near
         if (!anywhere) return null
         // Button pictures are searched at quarter size first: about 16 times less work on a weak phone.
@@ -101,6 +107,7 @@ object Matcher {
             }
         }
         val best = top.map { window(img, t, it.x * factor, it.y * factor, factor) }.maxByOrNull { it.score }
+        lastScore = maxOf(near.score, best?.score ?: 0.0)
         return best?.takeIf { it.score >= threshold }
     }
 }

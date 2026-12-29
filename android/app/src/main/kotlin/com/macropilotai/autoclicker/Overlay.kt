@@ -90,7 +90,14 @@ class Overlay(private val service: MacroService) {
             true
         }
         box.addView(handle)
-        children.forEach { box.addView(it) }
+        // Two columns when there are many buttons: a landscape screen is low.
+        if (children.size > 5) {
+            children.toList().chunked(2).forEach { pair ->
+                box.addView(LinearLayout(service).apply { pair.forEach { addView(it) } })
+            }
+        } else {
+            children.forEach { box.addView(it) }
+        }
         manager.addView(box, p)
         panel = box
     }
@@ -124,12 +131,14 @@ class Overlay(private val service: MacroService) {
     }
 
     /** The run is paused: taps on the screen are recorded as a way around the window. */
-    fun showBypass() {
+    fun showBypass(step: String) {
         closeRecorder()
         addRecordView()
-        status("Пауза. Нажмите на крестик (или кнопки), затем «Готово»")
+        status("Пауза на шаге $step. Нажмите на крестик, затем выберите, откуда продолжить")
         show(
-            button("✓ Готово") { Controller.finishRecording() },
+            button("✓ Продолжить") { Controller.finishRecording() },
+            button("↺ Шаг назад") { Controller.finishRecording(rewind = "previous") },
+            button("⏮ Сначала") { Controller.finishRecording(rewind = "start") },
             button("Отмена") { Controller.finishRecording(true) },
         )
     }
@@ -179,12 +188,14 @@ class Overlay(private val service: MacroService) {
             button("✓ Готово") { Controller.finishRecording() },
             button("Логин") { Controller.recordVariable("{login}") },
             button("Пароль") { Controller.recordVariable("{password}") },
-            button("Только ждать") { view.selectArea(false) },
+            button("Ждать появл.") { view.selectArea("appear") },
+            button("Конец загр.") { view.selectArea("gone") },
+            button("Развилка") { view.selectArea("fork") },
             button("Необяз. клик") {
                 Controller.optionalNext = true
                 status("Нажмите на крестик окна, которое бывает не всегда")
             },
-            button("Монеты") { view.selectArea(true) },
+            button("Монеты") { view.selectArea("coins") },
             button("Ждать 3с") { Controller.recordPause() },
             smart,
             pause,
@@ -232,11 +243,12 @@ class Overlay(private val service: MacroService) {
             }
             val view = statusView ?: TextView(service).apply {
                 textSize = 10f
+                maxWidth = 520
                 setTextColor(Color.WHITE)
                 setBackgroundColor(0x99000000.toInt())
                 val p = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-                p.gravity = Gravity.BOTTOM or Gravity.START
+                p.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
                 manager.addView(this, p)
                 statusView = this
             }
@@ -247,7 +259,7 @@ class Overlay(private val service: MacroService) {
     private inner class RecordView : View(service) {
         private val tracks = LinkedHashMap<Int, ArrayList<IntArray>>()
         private var startedAt = 0L
-        private var area: Boolean? = null
+        private var area: String? = null
         private var from = IntArray(2)
         private var to = IntArray(2)
         private val paint = Paint().apply {
@@ -256,9 +268,14 @@ class Overlay(private val service: MacroService) {
             strokeWidth = 4f
         }
 
-        fun selectArea(coins: Boolean) {
-            area = coins
-            status(if (coins) "Обведите число монет" else "Обведите кнопку, которую надо ждать")
+        fun selectArea(kind: String) {
+            area = kind
+            status(when (kind) {
+                "coins" -> "Обведите число монет"
+                "gone" -> "Во время загрузки обведите то, что видно только пока она идёт (надпись, значок)"
+                "fork" -> "Обведите признак: если он виден, идти по пути «да»"
+                else -> "Обведите то, появления чего надо дождаться"
+            })
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -283,12 +300,12 @@ class Overlay(private val service: MacroService) {
                     }
                     MotionEvent.ACTION_MOVE -> to = intArrayOf(e.rawX.toInt(), e.rawY.toInt())
                     MotionEvent.ACTION_UP -> {
-                        val coins = area!!
+                        val kind = area!!
                         area = null
                         val rect = intArrayOf(min(from[0], to[0]), min(from[1], to[1]),
                             abs(to[0] - from[0]), abs(to[1] - from[1]))
                         to = from
-                        if (rect[2] > 10 && rect[3] > 10) postDelayed({ Controller.recordArea(rect, coins) }, 350)
+                        if (rect[2] > 10 && rect[3] > 10) postDelayed({ Controller.recordArea(rect, kind) }, 350)
                     }
                 }
                 invalidate()

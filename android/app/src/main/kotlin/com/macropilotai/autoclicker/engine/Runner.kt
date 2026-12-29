@@ -36,10 +36,14 @@ interface Device {
     fun errorShot(): String
     /** Presses a "close" or "skip" button that can be read on the screen. */
     fun closeButton(): Boolean = false
+    /** How close the screen is to the target, for the log. */
+    fun describe(target: Target): String = ""
 }
 
 class FailAccount(message: String) : RuntimeException(message)
 class Stopped : RuntimeException()
+/** The person asked to go back after adding a bypass. */
+private class Jump : RuntimeException()
 
 data class AccountResult(
     val login: String,
@@ -65,6 +69,44 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         added.add(branch)
     }
 
+    @Volatile
+    private var jump = ""
+    private var inMain = false
+
+    /** "previous" or "start"; takes effect at the next action. Safe to call from any thread. */
+    fun rewind(to: String) {
+        jump = to
+    }
+
+    /** Number and name of the current main step. */
+    @Volatile
+    var position = ""
+        private set
+
+    private fun runMain(steps: List<Step>) {
+        var i = 0
+        jump = ""
+        inMain = true
+        try {
+            while (i < steps.size) {
+                position = "${i + 1} «${steps[i].title}»"
+                try {
+                    runAt(steps, i, false)
+                    i++
+                } catch (_: Jump) {
+                    var to = if (jump == "start") 0 else max(0, i - 1)
+                    // A text step needs the tap that opens its field.
+                    if (to > 0 && isFieldTap(steps, to - 1)) to--
+                    jump = ""
+                    i = to
+                    device.status("Возвращаюсь к шагу ${i + 1}")
+                }
+            }
+        } finally {
+            inMain = false
+        }
+    }
+
     private fun takeAdded() {
         while (true) {
             val branch = added.poll() ?: return
@@ -82,7 +124,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         var failure = ""
         var shot = ""
         try {
-            runSteps(scenario.steps, false)
+            runMain(scenario.steps)
         } catch (e: FailAccount) {
             failure = e.message ?: "Ошибка"
             shot = device.errorShot()
@@ -95,7 +137,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         } catch (_: FailAccount) {
         }
         takeAdded()
-        val checksCoins = scenario.steps.any { it.type == "coinsAfter" }
+        val checksCoins = scenario.steps.anyDeep { it.type == "coinsAfter" }
         val b = before
         val a = after
         val (status, reason) = when {
@@ -110,6 +152,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
 
     private fun check() {
         if (device.stopped) throw Stopped()
+        if (inMain && jump.isNotEmpty()) throw Jump()
     }
 
     private fun pause(ms: Long) {
@@ -119,8 +162,15 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
     }
 
     private fun runSteps(steps: List<Step>, inBranch: Boolean) {
-        steps.forEachIndexed { i, step ->
-            if (isFieldTap(steps, i)) fieldTap(step, inBranch) else runStep(step, nextVisible(steps, i), inBranch)
+        for (i in steps.indices) runAt(steps, i, inBranch)
+    }
+
+    private fun runAt(steps: List<Step>, i: Int, inBranch: Boolean) {
+        val step = steps[i]
+        if (isFieldTap(steps, i)) fieldTap(step, inBranch) else runStep(step, nextVisible(steps, i), inBranch)
+        if (step.afterMs > 0) {
+            device.status("Пауза после шага: ${step.afterMs / 1000.0} с")
+            waitInterruptible(step.afterMs.toLong(), inBranch)
         }
     }
 
@@ -128,7 +178,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
     private fun nextVisible(steps: List<Step>, i: Int): Target? {
         for (j in i + 1 until steps.size) {
             val s = steps[j]
-            if (isFieldTap(steps, j)) return null
+            if (isFieldTap(steps, j) || s.type == "if") return null
             if (s.target?.visual == true && !s.soft) return s.target
             if (s.type == "gesture" || s.type == "text") return null
         }
@@ -149,7 +199,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
      */
     private fun fieldTap(step: Step, inBranch: Boolean) {
         device.status("${account.login}: ${step.title}")
-        pause(step.delayMs.toLong())
+        waitInterruptible(step.delayMs.toLong(), inBranch)
         // Empty login and password fields look the same, so a field is only looked for at its own place.
         val target = step.target?.takeIf { it.visual }?.let { if (it.mode == "image") it.copy(anywhere = false) else it }
         var found: Found? = null
@@ -172,7 +222,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
 
     private fun runStep(step: Step, next: Target?, inBranch: Boolean) {
         device.status("${account.login}: ${step.title}")
-        if (step.type != "wait" && !step.soft) pause(step.delayMs.toLong())
+        if (step.type != "wait" && !step.soft) waitInterruptible(step.delayMs.toLong(), inBranch)
         if (step.type != "text") field = null
         when (step.type) {
             "gesture" -> gestureStep(step, next, inBranch)
@@ -181,7 +231,13 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             "waitFor" -> step.target?.let { await(step, it, inBranch) }
             "back", "home" -> device.key(step.type)
             "launch" -> device.launch(step.value)
-            "coinsBefore" -> before = readCoins(step, null)
+            "waitGone" -> awaitGone(step, inBranch)
+            "if" -> {
+                val yes = decide(step, inBranch)
+                device.status("Развилка «${step.title}»: путь «${if (yes) "да" else "иначе"}»")
+                runSteps(if (yes) step.yes else step.no, inBranch)
+            }
+            "coinsBefore" -> before = before ?: readCoins(step, null)
             "coinsAfter" -> after = readCoins(step, before)
         }
     }
@@ -217,9 +273,11 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             }
         } else if (step.retap && target != null && !step.soft) {
             val until = device.now() + 10_000
+            val runs = HashMap<String, Int>()
             while (device.now() < until) {
                 pause(500)
                 device.refresh()
+                if (!inBranch) interrupts(scenario.popups, runs)
                 if (device.locate(next) != null) return
             }
             // Only the very same button: after a slow loading a similar one may be elsewhere.
@@ -245,6 +303,79 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             if (!inBranch && interrupts(step.branches + scenario.popups, runs) != null) continue
             seen = if (device.locate(target) != null) seen + 1 else 0
             if (seen >= 2 && device.now() - start >= 1000) return
+            pause((device.now() - began).coerceIn(500, 2000))
+        }
+    }
+
+    private fun decide(step: Step, inBranch: Boolean): Boolean {
+        val sign = step.target?.takeIf { it.visual } ?: return false
+        val other = step.other?.takeIf { it.visual }
+        // With two signs there is no hurry: whichever appears first decides, however slow the loading.
+        val seconds = if (step.timeoutSec > 0) step.timeoutSec else if (other != null) scenario.timeoutSec else 5
+        val until = device.now() + seconds * 1000L
+        val runs = HashMap<String, Int>()
+        device.status("Развилка «${step.title}»: смотрю на экран до $seconds с")
+        while (true) {
+            check()
+            val began = device.now()
+            device.refresh()
+            if (!inBranch) interrupts(scenario.popups, runs)
+            if (device.locate(sign) != null) return true
+            if (other != null && device.locate(other) != null) return false
+            if (device.now() >= until) {
+                device.status("Признак не появился. ${device.describe(sign)}")
+                return false
+            }
+            pause((device.now() - began).coerceIn(400, 2000))
+        }
+    }
+
+    /** Waits until the picture of a loading screen has appeared and gone again. */
+    private fun awaitGone(step: Step, inBranch: Boolean) {
+        val sign = step.target?.takeIf { it.visual } ?: return
+        val timeout = (if (step.timeoutSec > 0) step.timeoutSec else max(120, scenario.timeoutSec)) * 1000L
+        val runs = HashMap<String, Int>()
+        var start = device.now()
+        var appeared = false
+        var gone = 0
+        var told = start
+        device.status("Жду начала загрузки")
+        while (true) {
+            check()
+            val began = device.now()
+            device.refresh()
+            if (!inBranch) interrupts(step.branches + scenario.popups, runs)
+            if (device.locate(sign) != null) {
+                if (!appeared) device.status("Идёт загрузка, жду конца")
+                appeared = true
+                gone = 0
+            } else if (appeared) {
+                if (++gone >= 3) {
+                    device.status("Загрузка закончилась")
+                    return
+                }
+            } else if (device.now() - start >= 8000) {
+                device.status("Загрузки не видно, иду дальше. ${device.describe(sign)}")
+                return
+            }
+            if (appeared && device.now() - told >= 5000) {
+                told = device.now()
+                device.status("Загрузка идёт ${(told - start) / 1000} с")
+            }
+            if (device.now() - start >= timeout) {
+                val problem = "Загрузка не кончается: ${step.title}"
+                when {
+                    step.onTimeout == "skip" -> return
+                    step.onTimeout == "ask" || scenario.onError == "ask" -> when (val r = device.review(problem)) {
+                        is Review.Skip -> return
+                        is Review.Fail -> throw FailAccount(r.reason.ifEmpty { problem })
+                        is Review.Taught -> runSteps(r.steps, true)
+                        else -> {}
+                    }
+                    else -> throw FailAccount(problem)
+                }
+                start = device.now()
+            }
             pause((device.now() - began).coerceIn(500, 2000))
         }
     }
@@ -304,11 +435,14 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         var aiTries = 0
         var pending: Branch? = null
         var popupsDue = 0L
+        var popupsAt = 0L
         val start = device.now()
         var closeDue = start + 6000
         var closed = 0
         var closeGap = 6000L
         var earlyAi = false
+        var told = start
+        device.status("Жду кнопку: ${step.title}")
         while (true) {
             check()
             val began = device.now()
@@ -317,6 +451,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
                 // Popups cost a full-screen search each, so weak phones check them once a second.
                 val popups = if (device.now() >= popupsDue) scenario.popups else emptyList()
                 // The more popups, the rarer the check: the load on the phone stays the same.
+                if (popups.isNotEmpty()) popupsAt = device.now()
                 if (popups.isNotEmpty()) popupsDue = device.now() + max(1000, popups.size * 500)
                 val fired = interrupts(manual + popups, runs)
                 if (fired != null) {
@@ -331,6 +466,16 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             if (f != null) {
                 val s = seen
                 if (s != null && abs(s.dx - f.dx) <= 12 && abs(s.dy - f.dy) <= 12) {
+                    if (!inBranch && scenario.popups.isNotEmpty() && device.now() - popupsAt > 100) {
+                        popupsAt = device.now()
+                        val fired = interrupts(scenario.popups, runs)
+                        if (fired != null) {
+                            if (fired == "skip") return null
+                            deadline = device.now() + timeout
+                            seen = null
+                            continue
+                        }
+                    }
                     pending?.let { learn(step.id, it) }
                     return f
                 }
@@ -346,6 +491,14 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
                     deadline = device.now() + timeout
                     continue
                 }
+            }
+            if (device.now() - told >= 5000) {
+                told = device.now()
+                val windows = if (inBranch) "" else scenario.popups.joinToString("") {
+                    "\n  окно «${it.name}»: ${it.target?.let { t -> device.describe(t) } ?: ""}"
+                }
+                device.status("Жду «${step.title}» ${(told - start) / 1000} из ${timeout / 1000} с. " +
+                    device.describe(target) + windows)
             }
             if (!inBranch && scenario.autoClose && closed < 3 && device.now() >= closeDue) {
                 // Reading the screen is costly, so it happens less and less often: at 6, 18, 42 s.
@@ -438,7 +591,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
 
     /** Saves a solution only after it has really led to the awaited button. */
     private fun learn(stepId: String, branch: Branch) {
-        fun add(list: List<Step>) = list.map { if (it.id == stepId) it.copy(branches = it.branches + branch) else it }
+        fun add(list: List<Step>) = list.deep { if (it.id == stepId) it.copy(branches = it.branches + branch) else it }
         scenario = scenario.copy(steps = add(scenario.steps), resetSteps = add(scenario.resetSteps))
         onLearned(scenario)
     }

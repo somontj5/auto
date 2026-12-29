@@ -40,7 +40,16 @@ const targetModes = {
 
 /// Edits what must be on screen. [owner] is a step or a branch.
 class TargetEditor extends StatelessWidget {
-  const TargetEditor(this.owner, this.changed, {super.key});
+  const TargetEditor(
+    this.owner,
+    this.changed, {
+    super.key,
+    this.slot = 'target',
+    this.label = 'Ожидание',
+  });
+
+  final String slot;
+  final String label;
 
   final Json owner;
   final VoidCallback changed;
@@ -60,14 +69,14 @@ class TargetEditor extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = owner['target'] as Json?;
+    final t = owner[slot] as Json?;
     final mode = '${t?['mode'] ?? 'point'}';
     final image = '${t?['image'] ?? ''}';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Choice('Ожидание', mode, targetModes, (v) {
-          owner['target'] = v == 'point' ? null : {...?t, 'mode': v};
+        Choice(label, mode, targetModes, (v) {
+          owner[slot] = v == 'point' ? null : {...?t, 'mode': v};
           changed();
         }),
         if (t != null && mode == 'image') ...[
@@ -116,7 +125,9 @@ class TargetEditor extends StatelessWidget {
 }
 
 class StepPage extends StatefulWidget {
-  const StepPage(this.step, {super.key});
+  const StepPage(this.step, {super.key, this.recordFork});
+
+  final void Function(String section, int index, bool replace)? recordFork;
 
   final Json step;
 
@@ -126,6 +137,23 @@ class StepPage extends StatefulWidget {
 
 class _StepPageState extends State<StepPage> {
   void changed() => setState(() {});
+
+  List<Widget> path(String key, String title) {
+    final record = widget.recordFork;
+    return [
+      const Divider(),
+      Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
+      StepList(
+        listOf(widget.step, key),
+        changed,
+        recordFork: record,
+        record: record == null
+            ? null
+            : (i, {replace = false}) =>
+                  record('if:${widget.step['id']}:$key', i, replace),
+      ),
+    ];
+  }
 
   Widget toggle(String key, String title) => SwitchListTile(
     title: Text(title),
@@ -155,6 +183,49 @@ class _StepPageState extends State<StepPage> {
               number: true,
               fallback: 0,
             ),
+            Field(
+              s,
+              'afterMs',
+              'Пауза после шага, мс (3000 = 3 секунды)',
+              number: true,
+              fallback: 0,
+            ),
+            if (type == 'waitGone') ...[
+              const Text(
+                'Выберите то, что видно только во время загрузки. Шаг дождётся, пока оно исчезнет.',
+              ),
+              TargetEditor(s, changed, label: 'Признак загрузки'),
+              Field(
+                s,
+                'timeoutSec',
+                'Ждать не дольше, сек (0 — 120)',
+                number: true,
+                fallback: 0,
+              ),
+            ],
+            if (type == 'if') ...[
+              TargetEditor(s, changed, label: 'Если на экране'),
+              TargetEditor(
+                s,
+                changed,
+                slot: 'other',
+                label: 'Признак пути «иначе» (необязательно)',
+              ),
+              Field(
+                s,
+                'timeoutSec',
+                'Сколько смотреть, сек',
+                number: true,
+                fallback: 0,
+                hint: '0 — 5 секунд, а с двумя признаками до первого из них',
+              ),
+              ...path('yes', 'Тогда (путь «да»)'),
+              ...path('no', 'Иначе'),
+              const Divider(),
+              const Text(
+                'После любого из путей сценарий идёт дальше по общим шагам.',
+              ),
+            ],
             if (type == 'text')
               Field(
                 s,

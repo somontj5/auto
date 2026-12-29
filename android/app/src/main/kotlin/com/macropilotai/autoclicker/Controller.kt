@@ -16,6 +16,7 @@ import com.macropilotai.autoclicker.engine.Step
 import com.macropilotai.autoclicker.engine.Stopped
 import com.macropilotai.autoclicker.engine.Stroke
 import com.macropilotai.autoclicker.engine.Target
+import com.macropilotai.autoclicker.engine.deep
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -203,6 +204,7 @@ object Controller {
     /** Pauses the run so that the person can show how to close what appeared. */
     fun startBypass() {
         if (!running || recording) return
+        store.log("Пауза: добавляется обход на шаге ${runner?.position}")
         phone?.pause()
         live = true
         teach = false
@@ -210,10 +212,10 @@ object Controller {
         recorded.clear()
         optionalNext = false
         lastStepAt = SystemClock.elapsedRealtime()
-        overlay()?.showBypass()
+        overlay()?.showBypass(runner?.position ?: "")
     }
 
-    fun finishRecording(cancel: Boolean = false) {
+    fun finishRecording(cancel: Boolean = false, rewind: String = "") {
         if (!recording) return
         recording = false
         val steps = recorded.toList()
@@ -227,6 +229,8 @@ object Controller {
             } else if (!cancel && steps.isNotEmpty()) {
                 toast("Обход не сохранён: нажмите на заметную кнопку (крестик)")
             }
+            if (rewind.isNotEmpty()) runner?.rewind(rewind)
+            store.log("Продолжаю")
             overlay()?.showRunning()
             phone?.resume()
             return
@@ -241,14 +245,31 @@ object Controller {
         overlay()?.showIdle()
         val s = store.selected() ?: return
         val reset = store.prefs.getString("recordSection", "steps") == "reset"
-        val list = (if (reset) s.resetSteps else s.steps).toMutableList()
+        // "if:<step id>:yes|no" records into one path of a fork.
+        val fork = (store.prefs.getString("recordSection", "steps") ?: "").split(":").takeIf { it.size == 3 }
+        var list = (if (reset) s.resetSteps else s.steps).toMutableList()
+        if (fork != null) {
+            (s.steps + s.resetSteps).deep {
+                if (it.id == fork[1]) list = (if (fork[2] == "yes") it.yes else it.no).toMutableList()
+                it
+            }
+        }
         val at = store.prefs.getInt("recordAt", -1)
         // Old steps are replaced only when something new was really recorded.
         if (store.prefs.getBoolean("recordReplace", false) && at in 0 until list.size && steps.isNotEmpty()) {
             list.subList(at, list.size).clear()
         }
         list.addAll(if (at in 0..list.size) at else list.size, steps)
-        val changed = if (reset) s.copy(resetSteps = list) else s.copy(steps = list)
+        val changed = if (fork != null) {
+            fun put(all: List<Step>) = all.deep {
+                when {
+                    it.id != fork[1] -> it
+                    fork[2] == "yes" -> it.copy(yes = list)
+                    else -> it.copy(no = list)
+                }
+            }
+            s.copy(steps = put(s.steps), resetSteps = put(s.resetSteps))
+        } else if (reset) s.copy(resetSteps = list) else s.copy(steps = list)
         store.save(changed.copy(popups = changed.popups + optional))
         optional.clear()
         store.prefs.edit().putInt("recordAt", -1).putString("recordSection", "steps")
@@ -287,8 +308,10 @@ object Controller {
                     rect = intArrayOf(bounds.left, bounds.top, bounds.width(), bounds.height()))
             } else {
                 // The picture is taken before the tap reaches the game.
-                CaptureService.instance?.frame()?.let { buttonPicture(it, first[0], first[1], screen.x) }
-                    ?.let { Target("image", image = store.template(it.first), rect = it.second) }
+                // A window that is not always there is cut smaller, so less of the changing game is in the picture.
+                CaptureService.instance?.frame()?.let { buttonPicture(it, first[0], first[1], screen.x, if (asOptional) 0.042 else 0.06) }
+                    ?.let { Target("image", image = store.template(it.first), rect = it.second,
+                        threshold = if (asOptional) 0.8 else 0.85) }
             }
         }
         // The first walk after a tap may meet a loading screen: remember how the joystick place looks.
@@ -337,10 +360,11 @@ object Controller {
         lastStepAt = SystemClock.elapsedRealtime()
     }
 
-    fun recordArea(area: IntArray, coins: Boolean) {
+    /** kind: coins, appear, gone (end of loading) or fork. */
+    fun recordArea(area: IntArray, kind: String) {
         val screen = CaptureService.screenSize(context)
         elapsed()
-        if (coins) {
+        if (kind == "coins") {
             val at = store.prefs.getInt("recordAt", -1)
             val old = store.selected()?.steps.orEmpty()
             val kept = if (store.prefs.getBoolean("recordReplace", false) && at >= 0) old.take(at) else old
@@ -356,7 +380,15 @@ object Controller {
         val t = (area[1] * scale).toInt().coerceIn(0, frame.height - 8)
         val crop = android.graphics.Bitmap.createBitmap(frame, l, t,
             (area[2] * scale).toInt().coerceIn(8, frame.width - l), (area[3] * scale).toInt().coerceIn(8, frame.height - t))
-        add(Step(type = "waitFor", name = "Только ждать", target = Target("image", image = store.template(crop), rect = area)))
+        val sign = Target("image", image = store.template(crop), rect = area)
+        add(when (kind) {
+            "gone" -> Step(type = "waitGone", name = "Конец загрузки", afterMs = 3000,
+                target = sign.copy(anywhere = false, threshold = 0.8))
+            "fork" -> Step(type = "if", name = "Развилка", target = sign)
+            else -> Step(type = "waitFor", name = "Ждать появления", target = sign, afterMs = 3000)
+        })
+        lastStepAt = SystemClock.elapsedRealtime()
+        if (kind == "fork") toast("Пути «да» и «иначе» заполните в приложении")
     }
 
     fun snapshot() {

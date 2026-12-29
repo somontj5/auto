@@ -66,6 +66,9 @@ class _ScenarioPageState extends State<ScenarioPage>
   }
 
   Future<void> record(String section, int index, bool replace) async {
+    // Close step pages first: they would keep the steps as they were before recording.
+    final page = ModalRoute.of(context);
+    Navigator.popUntil(context, (route) => route == page);
     await save();
     await Bridge.setPrefs({
       'selected': widget.id,
@@ -115,6 +118,7 @@ class _ScenarioPageState extends State<ScenarioPage>
                   listOf(s, 'steps'),
                   changed,
                   record: (i, {replace = false}) => record('steps', i, replace),
+                  recordFork: record,
                 ),
               ]),
               page([
@@ -125,6 +129,7 @@ class _ScenarioPageState extends State<ScenarioPage>
                   listOf(s, 'resetSteps'),
                   changed,
                   record: (i, {replace = false}) => record('reset', i, replace),
+                  recordFork: record,
                 ),
               ]),
               page([

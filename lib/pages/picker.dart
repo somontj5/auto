@@ -37,10 +37,12 @@ Future<Picked?> pickOnShot(
       toast(context, 'Сначала сделайте «Снимок» на панели в игре');
       return null;
     }
+    final labels = stepLabels(await Bridge.scenarios());
+    if (!context.mounted) return null;
     path =
         await Navigator.push<String>(
           context,
-          MaterialPageRoute(builder: (_) => _Shots(shots)),
+          MaterialPageRoute(builder: (_) => _Shots(shots, labels)),
         ) ??
         '';
   }
@@ -63,28 +65,82 @@ Future<Picked?> pickOnShot(
 
 const _other = 'other';
 
+/// Step id to "scenario: number and name", in the order of the steps.
+Map<String, String> stepLabels(List<Json> scenarios) {
+  final labels = <String, String>{};
+  for (final s in scenarios) {
+    void walk(Object? steps, String prefix) {
+      for (final (i, item) in ((steps as List?) ?? []).indexed) {
+        final step = item as Json;
+        final name = '${step['name'] ?? ''}';
+        labels['${step['id']}'] =
+            '${s['name']}: $prefix${i + 1}. ${name.isEmpty ? step['type'] : name}';
+        walk(step['yes'], '$prefix${i + 1} да → ');
+        walk(step['no'], '$prefix${i + 1} иначе → ');
+      }
+    }
+
+    walk(s['steps'], '');
+    walk(s['resetSteps'], 'выход ');
+    for (final b in (s['popups'] as List?) ?? []) {
+      walk((b as Json)['steps'], '${b['name']} → ');
+    }
+  }
+  return labels;
+}
+
 class _Shots extends StatelessWidget {
-  const _Shots(this.shots);
+  const _Shots(this.shots, this.labels);
 
   final List<String> shots;
+  final Map<String, String> labels;
+
+  String? id(String path) =>
+      RegExp(r'step_([^_/]+)_[^/]*$').firstMatch(path)?.group(1);
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Выберите снимок')),
-    body: GridView.count(
-      crossAxisCount: 2,
-      children: [
-        for (final s in shots)
-          InkWell(
-            onTap: () => Navigator.pop(context, s),
+  Widget build(BuildContext context) {
+    final order = labels.keys.toList();
+    int rank(String p) => order.indexOf(id(p) ?? '');
+    // Screens of the steps first, in their order; then other pictures, newest first.
+    final sorted = [
+      ...shots.where((p) => rank(p) >= 0).toList()
+        ..sort((a, b) => rank(a).compareTo(rank(b))),
+      ...shots.where((p) => rank(p) < 0),
+    ];
+    return Scaffold(
+      appBar: AppBar(title: const Text('Выберите снимок')),
+      body: GridView.builder(
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 320,
+          childAspectRatio: 1.5,
+        ),
+        itemCount: sorted.length,
+        itemBuilder: (context, i) {
+          final path = sorted[i];
+          final name = path.split('/').last;
+          return InkWell(
+            onTap: () => Navigator.pop(context, path),
             child: Padding(
               padding: const EdgeInsets.all(4),
-              child: Image.file(File(s), cacheWidth: 300),
+              child: Column(
+                children: [
+                  Expanded(child: Image.file(File(path), cacheWidth: 300)),
+                  Text(
+                    labels[id(path)] ??
+                        (name.startsWith('err_') ? 'Ошибка' : 'Снимок'),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
             ),
-          ),
-      ],
-    ),
-  );
+          );
+        },
+      ),
+    );
+  }
 }
 
 class _Pick extends StatefulWidget {

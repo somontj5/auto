@@ -6,6 +6,7 @@ import com.macropilotai.autoclicker.engine.Account
 import com.macropilotai.autoclicker.engine.Scenario
 import com.macropilotai.autoclicker.engine.mapObjects
 import com.macropilotai.autoclicker.engine.newId
+import com.macropilotai.autoclicker.engine.stillCollected
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -28,7 +29,7 @@ class Store(context: Context) {
         logFile.appendText("$time $text\n")
     }
 
-    private val backupPrefs = listOf("accounts", "selected", "aiHint", "geminiModel", "skipDone", "askMinutes", "log", "btnSmart", "btnPause", "btnAppear")
+    private val backupPrefs = listOf("accounts", "selected", "aiHint", "geminiModel", "skipDone", "collected", "askMinutes", "log", "btnSmart", "btnPause", "btnAppear")
 
     /** Scenarios, button pictures and accounts in one file. */
     fun backup(out: java.io.OutputStream) = java.util.zip.ZipOutputStream(out).use { zip ->
@@ -95,6 +96,25 @@ class Store(context: Context) {
         JSONArray(prefs.getString("accounts", "[]")).mapObjects { Account(it.optString("login"), it.optString("password")) }
     }.getOrDefault(emptyList()).filter { it.login.isNotEmpty() }
 
+    private fun collected() = runCatching { JSONObject(prefs.getString("collected", "{}")!!) }.getOrDefault(JSONObject())
+
+    /** Logins of the scenario collected less than 12 hours ago. */
+    fun collectedLogins(scenarioId: String): Set<String> {
+        val all = collected()
+        val now = System.currentTimeMillis()
+        return all.keys().asSequence()
+            .filter { it.startsWith("$scenarioId/") && stillCollected(all.optLong(it), now) }
+            .map { it.removePrefix("$scenarioId/") }.toSet()
+    }
+
+    fun markCollected(scenarioId: String, login: String) {
+        val all = collected()
+        val now = System.currentTimeMillis()
+        all.keys().asSequence().toList().forEach { if (!stillCollected(all.optLong(it), now)) all.remove(it) }
+        all.put("$scenarioId/$login", now)
+        prefs.edit().putString("collected", all.toString()).apply()
+    }
+
     private fun png(prefix: String, bitmap: Bitmap): String {
         val f = File(images, "${prefix}_${newId()}.png")
         f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -119,7 +139,7 @@ class Store(context: Context) {
         f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }
     }
 
-    fun shots(): List<String> = images.listFiles().orEmpty().filter { !it.name.startsWith("tpl_") && !it.name.startsWith("step_") }
+    fun shots(): List<String> = images.listFiles().orEmpty().filter { !it.name.startsWith("tpl_") }
         .sortedByDescending { it.lastModified() }.map { it.absolutePath }
 
     fun saveReport(id: String, report: JSONObject) = File(reportDir, "$id.json").writeText(report.toString())

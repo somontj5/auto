@@ -100,6 +100,8 @@ data class Step(
     val checkMs: Int = 0,
     /** "waitGone": how long to wait for the loading to begin, seconds; 0 means 8. */
     val appearSec: Int = 0,
+    /** "waitGone": a screen looking like the one saved while recording also counts as loading. */
+    val screenLike: Boolean = true,
 ) {
     val title: String get() = name.ifEmpty { type }
 
@@ -111,7 +113,7 @@ data class Step(
         .put("region", region.json()).put("soft", soft)
         .put("afterMs", afterMs).put("yes", JSONArray().also { a -> yes.forEach { a.put(it.toJson()) } })
         .put("no", JSONArray().also { a -> no.forEach { a.put(it.toJson()) } }).put("other", other?.toJson())
-        .put("checkMs", checkMs).put("appearSec", appearSec)
+        .put("checkMs", checkMs).put("appearSec", appearSec).put("screenLike", screenLike)
 
     companion object {
         fun from(o: JSONObject): Step {
@@ -124,7 +126,7 @@ data class Step(
                 o.optString("onTimeout", "default"), o.optJSONArray("branches").mapObjects { Branch.from(it) },
                 o.optJSONArray("region").ints(), o.optBoolean("soft"), o.optInt("afterMs"),
                 o.optJSONArray("yes").mapObjects { from(it) }, o.optJSONArray("no").mapObjects { from(it) },
-                Target.from(o.optJSONObject("other")), o.optInt("checkMs"), o.optInt("appearSec"))
+                Target.from(o.optJSONObject("other")), o.optInt("checkMs"), o.optInt("appearSec"), o.optBoolean("screenLike", true))
         }
     }
 }
@@ -209,3 +211,12 @@ fun Scenario.windowsInPlace(): Scenario = copy(popups = popups.map {
 })
 
 data class Account(val login: String, val password: String)
+
+/** A collected account is skipped for this long. */
+const val COLLECTED_MS = 12 * 3600_000L
+
+fun stillCollected(at: Long, now: Long) = now - at in 0 until COLLECTED_MS
+
+/** Brightness grids of two screens: moving bars and changing tips are a small part of the cells. */
+fun sameScreen(a: IntArray, b: IntArray): Boolean =
+    a.size == b.size && a.indices.count { kotlin.math.abs(a[it] - b[it]) <= 18 } >= a.size * 0.8

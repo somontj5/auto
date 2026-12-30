@@ -119,6 +119,8 @@ class AccountsTab extends StatefulWidget {
 class _AccountsTabState extends State<AccountsTab> {
   List<Json> accounts = [];
   bool skipDone = false;
+  Json collected = {};
+  String scenario = '';
   bool visible = false;
 
   @override
@@ -129,8 +131,15 @@ class _AccountsTabState extends State<AccountsTab> {
 
   Future<void> load() async {
     final p = await Bridge.prefs();
+    var id = '${p['selected'] ?? ''}';
+    if (id.isEmpty) {
+      final all = await Bridge.scenarios();
+      if (all.isNotEmpty) id = '${all.first['id']}';
+    }
     if (!mounted) return;
     setState(() {
+      scenario = id;
+      collected = jsonDecode('${p['collected'] ?? '{}'}') as Json;
       accounts = [
         for (final a in jsonDecode('${p['accounts'] ?? '[]'}') as List)
           a as Json,
@@ -143,6 +152,23 @@ class _AccountsTabState extends State<AccountsTab> {
     setState(() {});
     await Bridge.setPrefs({'accounts': jsonEncode(accounts)});
   }
+
+  /// When the account was collected, if less than 12 hours ago.
+  DateTime? collectedAt(Object? login) {
+    final at = collected['$scenario/$login'];
+    if (at is! int) return null;
+    final time = DateTime.fromMillisecondsSinceEpoch(at);
+    return DateTime.now().difference(time) < const Duration(hours: 12)
+        ? time
+        : null;
+  }
+
+  Future<void> forget(Object? login) async {
+    setState(() => collected.remove('$scenario/$login'));
+    await Bridge.setPrefs({'collected': jsonEncode(collected)});
+  }
+
+  String clock(DateTime t) => t.toString().substring(11, 16);
 
   void addAll(List<Map<String, String>> added) {
     for (final a in added) {
@@ -239,7 +265,8 @@ class _AccountsTabState extends State<AccountsTab> {
         ],
       ),
       SwitchListTile(
-        title: const Text('Пропускать собранные сегодня'),
+        title: const Text('Пропускать собранные'),
+        subtitle: const Text('Отметка «собрано» снимается через 12 часов'),
         value: skipDone,
         onChanged: (v) async {
           setState(() => skipDone = v);
@@ -250,8 +277,21 @@ class _AccountsTabState extends State<AccountsTab> {
       for (final a in accounts)
         ListTile(
           dense: true,
+          leading: collectedAt(a['login']) == null
+              ? const Icon(Icons.radio_button_unchecked)
+              : IconButton(
+                  tooltip: 'Снять отметку «собрано»',
+                  icon: const Icon(Icons.check_circle, color: Colors.green),
+                  onPressed: () => forget(a['login']),
+                ),
           title: Text('${a['login']}'),
-          subtitle: Text(visible ? '${a['password']}' : '••••••'),
+          subtitle: Text(
+            [
+              visible ? '${a['password']}' : '••••••',
+              if (collectedAt(a['login']) case final t?)
+                'собрано в ${clock(t)}, до ${clock(t.add(const Duration(hours: 12)))}',
+            ].join(' · '),
+          ),
           trailing: IconButton(
             tooltip: 'Удалить',
             icon: const Icon(Icons.close),

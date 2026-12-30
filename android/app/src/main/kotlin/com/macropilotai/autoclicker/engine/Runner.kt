@@ -75,6 +75,8 @@ interface Device {
     fun describe(target: Target): String = ""
     /** Keeps a picture of the whole screen for a step that has none yet. */
     fun keepShot(stepId: String) {}
+    /** True when the whole screen looks like the one saved for the step. */
+    fun looksLike(stepId: String): Boolean = false
 }
 
 class FailAccount(message: String) : RuntimeException(message)
@@ -222,7 +224,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
 
     private fun runAt(steps: List<Step>, i: Int, inBranch: Boolean) {
         val step = steps[i]
-        if (isFieldTap(steps, i)) fieldTap(step, inBranch) else runStep(step, nextVisible(steps, i), inBranch)
+        if (isFieldTap(steps, i)) fieldTap(step, inBranch) else runStep(step, if (step.type == "waitGone") afterLoading(steps, i) else nextVisible(steps, i), inBranch)
         if (step.afterMs > 0) {
             device.status("Пауза после шага: ${step.afterMs / 1000.0} с")
             waitInterruptible(step.afterMs.toLong(), inBranch)
@@ -238,6 +240,12 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             if (s.type == "gesture" || s.type == "text") return null
         }
         return null
+    }
+
+    /** The button that shows that loading is over. */
+    private fun afterLoading(steps: List<Step>, i: Int): Target? {
+        val s = steps.drop(i + 1).firstOrNull { it.type != "wait" } ?: return null
+        return s.target?.takeIf { it.visual && !s.soft && s.type != "if" && s.type != "waitGone" }
     }
 
     /** A tap that only opens the field for the following text step. */
@@ -286,7 +294,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             "waitFor" -> step.target?.let { await(step, it, inBranch) }
             "back", "home" -> device.key(step.type)
             "launch" -> device.launch(step.value)
-            "waitGone" -> awaitGone(step, inBranch)
+            "waitGone" -> awaitGone(step, next, inBranch)
             "if" -> {
                 val yes = decide(step, inBranch)
                 device.status("Развилка «${step.title}»: путь «${if (yes) "да" else "иначе"}»")
@@ -389,49 +397,62 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
         }
     }
 
-    /** Waits until the picture of a loading screen has appeared and gone again. */
-    private fun awaitGone(step: Step, inBranch: Boolean) {
-        val sign = step.target?.takeIf { it.visual } ?: return
-        val timeout = (if (step.timeoutSec > 0) step.timeoutSec else max(120, scenario.timeoutSec)) * 1000L
+    /**
+     * Waits for a loading screen to come and go. It is over when the loading is no longer seen or the
+     * next button is there. After the time limit the scenario goes on to the next step.
+     */
+    private fun awaitGone(step: Step, next: Target?, inBranch: Boolean) {
+        val sign = step.target?.takeIf { it.visual }
+        val limit = (if (step.timeoutSec > 0) step.timeoutSec else max(120, scenario.timeoutSec)) * 1000L
+        val appearIn = (if (step.appearSec > 0) step.appearSec else 8) * 1000L
         val runs = HashMap<String, Int>()
         var start = device.now()
         var appeared = false
         var gone = 0
+        var ready = 0
         var told = start
-        device.status("Жду начала загрузки")
+        device.status("Жду загрузку, не дольше ${limit / 1000} с")
         while (true) {
             check()
             val began = device.now()
             device.refresh()
             if (!inBranch) interrupts(step.branches + scenario.popups, runs)
-            if (device.locate(sign) != null) {
+            // A screen that merely resembles the saved one does not count once the next button is visible.
+            val loading = sign != null && device.locate(sign) != null ||
+                step.screenLike && device.looksLike(step.id) && (next == null || device.locate(next) == null)
+            if (loading) {
                 if (!appeared) device.status("Идёт загрузка, жду конца")
                 appeared = true
                 gone = 0
+                ready = 0
             } else if (appeared) {
-                if (++gone >= 3) {
-                    device.status("Загрузка закончилась")
+                ready = if (next != null && device.locate(next) != null) ready + 1 else 0
+                if (ready >= 2 || ++gone >= 3) {
+                    device.status(if (ready >= 2) "Загрузка закончилась: видна следующая кнопка" else "Загрузка закончилась")
                     return
                 }
-            } else if (device.now() - start >= (if (step.appearSec > 0) step.appearSec else 8) * 1000L) {
-                device.status("Загрузки не видно, иду дальше. ${device.describe(sign)}")
+            } else if (device.now() - start >= appearIn) {
+                device.status("Загрузки не видно, иду дальше. ${sign?.let { device.describe(it) } ?: ""}")
                 return
             }
             if (appeared && device.now() - told >= 5000) {
                 told = device.now()
-                device.status("Загрузка идёт ${(told - start) / 1000} с")
+                device.status("Загрузка идёт ${(told - start) / 1000} из ${limit / 1000} с")
             }
-            if (device.now() - start >= timeout) {
+            if (device.now() - start >= limit) {
                 val problem = "Загрузка не кончается: ${step.title}"
-                when {
-                    step.onTimeout == "skip" -> return
-                    step.onTimeout == "ask" || scenario.onError == "ask" -> when (val r = device.review(problem)) {
+                when (step.onTimeout) {
+                    "fail" -> throw FailAccount(problem)
+                    "ask" -> when (val r = device.review(problem)) {
                         is Review.Skip -> return
                         is Review.Fail -> throw FailAccount(r.reason.ifEmpty { problem })
                         is Review.Taught -> runSteps(r.steps, true)
                         else -> {}
                     }
-                    else -> throw FailAccount(problem)
+                    else -> {
+                        device.status("Лимит загрузки ${limit / 1000} с вышел, иду к следующему шагу")
+                        return
+                    }
                 }
                 start = device.now()
             }

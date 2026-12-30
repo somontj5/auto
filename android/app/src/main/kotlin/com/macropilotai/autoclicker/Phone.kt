@@ -15,12 +15,14 @@ import com.macropilotai.autoclicker.engine.AiTask
 import com.macropilotai.autoclicker.engine.Device
 import com.macropilotai.autoclicker.engine.Found
 import com.macropilotai.autoclicker.engine.Gray
+import com.macropilotai.autoclicker.engine.Match
 import com.macropilotai.autoclicker.engine.Matcher
 import com.macropilotai.autoclicker.engine.Review
 import com.macropilotai.autoclicker.engine.Stroke
 import com.macropilotai.autoclicker.engine.Target
 import com.macropilotai.autoclicker.engine.colorClose
 import com.macropilotai.autoclicker.engine.place
+import com.macropilotai.autoclicker.engine.sameScreen
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -83,6 +85,12 @@ fun buttonPicture(frame: Bitmap, x: Int, y: Int, screenW: Int, size: Double = 0.
     return crop to rect
 }
 
+/** Brightness in 32x18 points spread over the picture. */
+fun screenGrid(b: Bitmap): IntArray = IntArray(32 * 18) {
+    val c = b.getPixel((it % 32 * 2 + 1) * b.width / 64, (it / 32 * 2 + 1) * b.height / 36)
+    (((c shr 16) and 255) * 77 + ((c shr 8) and 255) * 150 + (c and 255) * 29) shr 8
+}
+
 class Phone(private val service: MacroService, private val store: Store) : Device {
     @Volatile
     private var stop = false
@@ -116,6 +124,8 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     // Where a picture was last found: looking there first saves a whole-screen search.
     private val lastAt = HashMap<String, IntArray>()
     private val shotsKept = HashSet<String>()
+    private val grids = HashMap<String, IntArray?>()
+    private val small = HashMap<String, Gray>()
     private val reader = lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val recognizer by reader
 
@@ -123,6 +133,8 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
     fun release() {
         if (reader.isInitialized()) recognizer.close()
         templates.clear()
+        grids.clear()
+        small.clear()
         found.clear()
         gray = null
         grayOf = null
@@ -200,13 +212,14 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
                 (b.right / scale).toInt(), (b.bottom / scale).toInt()))
         }
         val tpl = templates.getOrPut(target.image) { BitmapFactory.decodeFile(target.image)?.gray() } ?: return null
-        val img = gray ?: frame.gray().also { gray = it }
         val r = target.rect ?: intArrayOf(0, 0, 0, 0)
         val anywhere = target.anywhere || target.rect == null
-        var match = Matcher.find(img, tpl, (r[0] * scale).roundToInt(), (r[1] * scale).roundToInt(), target.threshold, false)
+        val x = (r[0] * scale).roundToInt()
+        val y = (r[1] * scale).roundToInt()
+        var match = inPlace(frame, target.image, tpl, x, y, target.threshold)
         if (match == null && anywhere) {
-            match = lastAt[target.image]?.let { Matcher.find(img, tpl, it[0], it[1], target.threshold, false) }
-                ?: Matcher.find(img, tpl, (r[0] * scale).roundToInt(), (r[1] * scale).roundToInt(), target.threshold, true)
+            match = lastAt[target.image]?.let { inPlace(frame, target.image, tpl, it[0], it[1], target.threshold) }
+                ?: Matcher.find(gray ?: frame.gray().also { gray = it }, tpl, x, y, target.threshold, true)
         }
         match?.let { lastAt[target.image] = intArrayOf(it.x, it.y) }
         scores[target] = (Matcher.lastScore * 100).toInt().coerceAtLeast(0)
@@ -365,6 +378,40 @@ class Phone(private val service: MacroService, private val store: Store) : Devic
         val picture = frame()?.let { buttonPicture(it, x, y, screen().x) } ?: return Target()
         // Looked for only at its place: a learned solution must not fire on a look-alike elsewhere.
         return Target("image", image = store.template(picture.first), rect = picture.second, anywhere = false)
+    }
+
+    override fun looksLike(stepId: String): Boolean {
+        val saved = grids.getOrPut(stepId) {
+            store.stepShot(stepId)?.let { BitmapFactory.decodeFile(it.path) }?.let { screenGrid(it) }
+        } ?: return false
+        return frame()?.let { sameScreen(saved, screenGrid(it)) } == true
+    }
+
+    /**
+     * Search at the recorded place. Only that part of the screen is read, and a big picture
+     * (a loading screen) is compared at a smaller size, so weak phones are not slowed down.
+     */
+    private fun inPlace(frame: Bitmap, key: String, tpl: Gray, x: Int, y: Int, threshold: Double): Match? {
+        var k = 1
+        while (tpl.w * tpl.h / (k * k) > 20_000) k *= 2
+        val l = (x - 6 * k).coerceIn(0, frame.width - 1)
+        val t = (y - 6 * k).coerceIn(0, frame.height - 1)
+        val w = min(tpl.w + 12 * k, frame.width - l)
+        val h = min(tpl.h + 12 * k, frame.height - t)
+        if (w < tpl.w || h < tpl.h) return null
+        fun shrink(g: Gray): Gray {
+            var out = g
+            var f = k
+            while (f > 1) {
+                out = out.half()
+                f /= 2
+            }
+            return out
+        }
+        val part = shrink(Bitmap.createBitmap(frame, l, t, w, h).gray())
+        val m = Matcher.find(part, if (k == 1) tpl else small.getOrPut(key) { shrink(tpl) },
+            (x - l) / k, (y - t) / k, threshold, false) ?: return null
+        return Match(m.x * k + l, m.y * k + t, m.score)
     }
 
     override fun keepShot(stepId: String) {

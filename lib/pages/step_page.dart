@@ -287,9 +287,21 @@ class _StepPageState extends State<StepPage> {
             ),
             if (type == 'waitGone') ...[
               const Text(
-                'Выберите то, что видно только во время загрузки. Шаг дождётся, пока оно исчезнет.',
+                'Шаг ждёт, пока загрузка пройдёт: пропадёт её признак или появится следующая кнопка. '
+                'Когда лимит вышел, сценарий идёт дальше.',
               ),
               TargetEditor(s, changed, label: 'Признак загрузки', shot: shot),
+              SwitchListTile(
+                title: const Text('Узнавать загрузку и по всему экрану'),
+                subtitle: const Text(
+                  'Сравнивать со снимком этого шага. Выключите, если загрузка — маленький значок поверх игры.',
+                ),
+                value: s['screenLike'] != false,
+                onChanged: (v) {
+                  s['screenLike'] = v;
+                  changed();
+                },
+              ),
               Field(
                 s,
                 'appearSec',
@@ -300,9 +312,22 @@ class _StepPageState extends State<StepPage> {
               Field(
                 s,
                 'timeoutSec',
-                'Ждать не дольше, сек (0 — 120)',
+                'Лимит загрузки, сек (0 — 120)',
                 number: true,
                 fallback: 0,
+              ),
+              Choice(
+                'Когда лимит вышел',
+                '${s['onTimeout'] ?? 'default'}',
+                const {
+                  'default': 'Идти к следующему шагу',
+                  'ask': 'Позвать человека',
+                  'fail': 'Ошибка аккаунта',
+                },
+                (v) {
+                  s['onTimeout'] = v;
+                  changed();
+                },
               ),
             ],
             if (type == 'if') ...[

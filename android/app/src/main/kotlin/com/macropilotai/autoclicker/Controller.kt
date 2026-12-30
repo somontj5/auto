@@ -20,9 +20,6 @@ import com.macropilotai.autoclicker.engine.deep
 import com.macropilotai.autoclicker.engine.windowsInPlace
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -90,9 +87,9 @@ object Controller {
         if (scenario.steps.isEmpty()) return "В сценарии нет шагов"
         var accounts = store.accounts().ifEmpty { listOf(Account("", "")) }
         if (store.prefs.getBoolean("skipDone", false)) {
-            val done = doneToday(scenario.id)
+            val done = store.collectedLogins(scenario.id)
             accounts = accounts.filter { it.login.isEmpty() || it.login !in done }
-            if (accounts.isEmpty()) return "Все аккаунты сегодня уже собраны"
+            if (accounts.isEmpty()) return "Все аккаунты уже собраны за последние 12 часов"
         }
         val service = MacroService.instance!!
         val device = Phone(service, store)
@@ -105,19 +102,6 @@ object Controller {
             run(device, scenario, accounts)
         }
         return ""
-    }
-
-    private fun day(time: Long) = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(time))
-
-    private fun doneToday(scenarioId: String): Set<String> {
-        val today = day(System.currentTimeMillis())
-        return store.reports().mapNotNull { runCatching { JSONObject(it) }.getOrNull() }
-            .filter { it.optString("scenarioId") == scenarioId && day(it.optLong("time")) == today }
-            .flatMap { r ->
-                val a = r.getJSONArray("results")
-                (0 until a.length()).map { a.getJSONObject(it) }
-                    .filter { it.optString("status") == "success" }.map { it.optString("login") }
-            }.toSet()
     }
 
     @Suppress("DEPRECATION")
@@ -144,6 +128,8 @@ object Controller {
             accounts.forEachIndexed { i, account ->
                 current = account
                 results[i] = runner.runAccount(account)
+                // Without a coin check a run without errors counts as done.
+                if (account.login.isNotEmpty() && results[i].status != "failed") store.markCollected(scenario.id, account.login)
                 save()
             }
             message = "Готово: успешно ${results.count { it.status == "success" }} из ${results.size}"

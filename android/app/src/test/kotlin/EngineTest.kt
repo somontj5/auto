@@ -47,6 +47,8 @@ private class FakePhone : Device {
     override fun review(problem: String): Review = Review.Fail("человек: $problem")
     override fun status(text: String) {}
     override fun errorShot() = ""
+    var sameUntil = 0L
+    override fun looksLike(stepId: String) = time < sameUntil
 }
 
 private fun text(t: String) = Target("text", text = t)
@@ -322,5 +324,41 @@ class EngineTest {
         val far = Branch(name = "far", target = text("far"), steps = listOf(tap(7, "far")))
         run(Scenario(steps = listOf(tap(1, "play")), popups = listOf(far)))
         assertEquals(0L, at)
+    }
+
+    @Test fun endlessLoadingGoesToTheNextStepAfterTheLimit() {
+        phone.visibleAt["loading"] = 0
+        phone.visibleAt["play"] = 0
+        var at = 0L
+        phone.onTap = { at = phone.time }
+        val r = run(Scenario(steps = listOf(Step(type = "waitGone", target = text("loading"), timeoutSec = 20), tap(1, "play"))))
+        assertEquals("unchecked", r.status)
+        assertTrue(at in 20_000..23_000)
+    }
+
+    @Test fun loadingIsKnownByTheWholeScreenWhenThePictureDoesNotMatch() {
+        phone.sameUntil = 30_000
+        phone.visibleAt["play"] = 30_000
+        var at = 0L
+        phone.onTap = { at = phone.time }
+        run(Scenario(steps = listOf(Step(type = "waitGone", target = text("loading")), tap(1, "play"))))
+        assertTrue(at in 30_000..33_000)
+    }
+
+    @Test fun collectedMarkLastsTwelveHours() {
+        assertTrue(stillCollected(1000, 1000 + COLLECTED_MS - 1))
+        assertFalse(stillCollected(1000, 1000 + COLLECTED_MS))
+        val a = IntArray(100) { 50 }
+        assertTrue(sameScreen(a, IntArray(100) { if (it < 15) 200 else 55 }))
+        assertFalse(sameScreen(a, IntArray(100) { if (it < 40) 200 else 50 }))
+    }
+
+    @Test fun visibleNextButtonOutweighsASimilarScreen() {
+        phone.sameUntil = 1_000_000
+        phone.visibleAt["play"] = 0
+        var at = 0L
+        phone.onTap = { at = phone.time }
+        run(Scenario(steps = listOf(Step(type = "waitGone", target = text("loading")), tap(1, "play"))))
+        assertTrue(at < 15_000)
     }
 }

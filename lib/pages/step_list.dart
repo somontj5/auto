@@ -245,6 +245,19 @@ class BranchPage extends StatefulWidget {
 class _BranchPageState extends State<BranchPage> {
   void changed() => setState(() {});
 
+  String shot = '';
+
+  @override
+  void initState() {
+    super.initState();
+    // A recorded window keeps the whole screen with its first step.
+    final steps = widget.branch['steps'] as List?;
+    if (steps == null || steps.isEmpty) return;
+    Bridge.call<String>('stepShot', (steps.first as Map)['id']).then((path) {
+      if (mounted) setState(() => shot = path ?? '');
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final b = widget.branch;
@@ -256,7 +269,7 @@ class _BranchPageState extends State<BranchPage> {
           children: [
             Field(b, 'name', 'Название'),
             const Text('Если на экране:'),
-            TargetEditor(b, changed),
+            TargetEditor(b, changed, shot: shot),
             const Text('то выполнить:'),
             StepList(listOf(b, 'steps'), changed),
             Choice('а затем', '${b['then'] ?? 'continue'}', branchThen, (v) {

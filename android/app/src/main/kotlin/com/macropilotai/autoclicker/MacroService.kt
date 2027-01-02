@@ -11,6 +11,7 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.macropilotai.autoclicker.engine.Stroke
+import com.macropilotai.autoclicker.engine.navKeyName
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.max
@@ -117,13 +118,33 @@ class MacroService : AccessibilityService() {
     }
 
     fun key(name: String) {
-        performGlobalAction(if (name == "home") GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK)
+        performGlobalAction(when (name) {
+            "home" -> GLOBAL_ACTION_HOME
+            "recents" -> GLOBAL_ACTION_RECENTS
+            else -> GLOBAL_ACTION_BACK
+        })
     }
 
     private fun walk(node: AccessibilityNodeInfo?, depth: Int, visit: (AccessibilityNodeInfo) -> Unit) {
         if (node == null || depth > 30) return
         visit(node)
         for (i in 0 until node.childCount) walk(node.getChild(i), depth + 1, visit)
+    }
+
+    /** The button of the system navigation bar under the point, or null. */
+    fun navKeyAt(x: Int, y: Int): String? {
+        var key: String? = null
+        for (window in windows) {
+            val root = window.root ?: continue
+            if (root.packageName?.toString() != "com.android.systemui") continue
+            walk(root, 0) { n ->
+                val r = Rect().also { n.getBoundsInScreen(it) }
+                if (key == null && n.isVisibleToUser && r.contains(x, y)) {
+                    key = navKeyName(n.viewIdResourceName ?: "", n.contentDescription?.toString() ?: "")
+                }
+            }
+        }
+        return key
     }
 
     /** The smallest named element under the point, or null (games draw everything as one surface). */

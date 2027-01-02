@@ -361,4 +361,12 @@ class EngineTest {
         run(Scenario(steps = listOf(Step(type = "waitGone", target = text("loading")), tap(1, "play"))))
         assertTrue(at < 15_000)
     }
+
+    @Test
+    fun navigationButtonsAreRecognised() {
+        assertEquals("recents", navKeyName("com.android.systemui:id/recent_apps", ""))
+        assertEquals("home", navKeyName("com.android.systemui:id/home", "Home"))
+        assertEquals("back", navKeyName("", "Назад"))
+        assertNull(navKeyName("com.android.systemui:id/clock", "12:00"))
+    }
 }

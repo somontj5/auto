@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -70,9 +71,9 @@ class Overlay(private val service: MacroService) {
         p.y = panelY
         // The handle moves the panel away from game buttons.
         val handle = TextView(service).apply {
-            text = "≡ тащить"
+            text = if (recorder != null) "● запись · тащить" else "≡ тащить"
             textSize = 10f
-            setTextColor(Color.WHITE)
+            setTextColor(if (recorder != null) Color.RED else Color.WHITE)
             gravity = Gravity.CENTER
             setPadding(8, 8, 8, 8)
         }
@@ -106,6 +107,15 @@ class Overlay(private val service: MacroService) {
 
     /** Also called after the screen turns and when another window opens. */
     fun keepOnScreen() {
+        recorder?.let { view ->
+            val old = view.layoutParams as? WindowManager.LayoutParams ?: return@let
+            val screen = CaptureService.screenSize(service)
+            if (old.width != screen.x || old.height != screen.y) {
+                old.width = screen.x
+                old.height = screen.y
+                runCatching { manager.updateViewLayout(view, old) }
+            }
+        }
         val view = panel ?: return
         val p = view.layoutParams as? WindowManager.LayoutParams ?: return
         val most = (CaptureService.screenSize(service).y - view.height).coerceAtLeast(0)
@@ -170,9 +180,18 @@ class Overlay(private val service: MacroService) {
 
     private fun addRecordView(): RecordView {
         val view = RecordView()
-        manager.addView(view, params(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT))
+        manager.addView(view, fullScreen())
         recorder = view
         return view
+    }
+
+    /** The whole display, including the navigation bar, which MATCH_PARENT leaves out. */
+    private fun fullScreen(): WindowManager.LayoutParams {
+        val screen = CaptureService.screenSize(service)
+        return params(screen.x, screen.y).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 30) fitInsetsTypes = 0
+        }
     }
 
     fun showReview(problem: String) {
@@ -225,6 +244,9 @@ class Overlay(private val service: MacroService) {
                 status("Нажмите на точку: при запуске программа дождётся этого цвета и нажмёт")
             },
             button("Монеты") { view.selectArea("coins") },
+            button("◁ Назад") { Controller.recordKey("back") },
+            button("○ Домой") { Controller.recordKey("home") },
+            button("□ Недавние") { Controller.recordKey("recents") },
             // Rarely needed buttons are switched on in the settings.
             if (on.getBoolean("btnAppear", false)) button("Ждать появл.") { view.selectArea("appear") } else null,
             if (on.getBoolean("btnPause", false)) button("Ждать 3с") { Controller.recordPause() } else null,
@@ -315,7 +337,6 @@ class Overlay(private val service: MacroService) {
                 canvas.drawRect((min(from[0], to[0]) - origin[0]).toFloat(), (min(from[1], to[1]) - origin[1]).toFloat(),
                     (maxOf(from[0], to[0]) - origin[0]).toFloat(), (maxOf(from[1], to[1]) - origin[1]).toFloat(), paint)
             }
-            canvas.drawRect(2f, 2f, width - 2f, height - 2f, paint)
         }
 
         @SuppressLint("ClickableViewAccessibility")

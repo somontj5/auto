@@ -294,6 +294,9 @@ object Controller {
         val first = strokes.firstOrNull()?.points?.firstOrNull() ?: return
         val isTap = strokes.size == 1 && strokes[0].points.last()[2] < 500 &&
             strokes[0].points.all { abs(it[0] - first[0]) < 30 && abs(it[1] - first[1]) < 30 }
+        // A tap on the navigation bar is saved as the button itself, wherever the bar puts it.
+        val key = if (isTap) service.navKeyAt(first[0], first[1]) else null
+        if (key != null) return recordKey(key)
         // The pause before the gesture, without the time of the gesture itself.
         val gap = (elapsed() - strokes.maxOf { it.points.last()[2] }).coerceAtLeast(0)
         var target: Target? = null
@@ -361,6 +364,23 @@ object Controller {
             lastStepAt = SystemClock.elapsedRealtime()
             android.os.Handler(service.mainLooper).post { overlay?.passThrough(false) }
         }
+    }
+
+    /** Saves "back", "home" or "recents" as a step and presses it. */
+    fun recordKey(name: String) {
+        val service = MacroService.instance ?: return
+        optionalNext = false
+        colorNext = false
+        val title = when (name) {
+            "home" -> "Домой"
+            "recents" -> "Недавние"
+            else -> "Назад"
+        }
+        val step = Step(type = name, name = "Кнопка «$title»", delayMs = elapsed(), afterMs = 1000)
+        val screen = CaptureService.screenSize(context)
+        keepShot(step.id, CaptureService.instance?.frame(), screen.x, screen.y)
+        add(step)
+        service.key(name)
     }
 
     /** Compressing takes a moment on a weak phone, so not on the thread that receives the touches. */

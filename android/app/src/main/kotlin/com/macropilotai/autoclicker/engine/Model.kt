@@ -22,6 +22,19 @@ fun parseCoins(raw: String): Long? {
     return if (digits.isEmpty() || digits.length > 18) null else digits.toLong()
 }
 
+/** Which system button a node of the navigation bar is: "back", "home", "recents" or null. */
+fun navKeyName(id: String, desc: String): String? = when (id.substringAfterLast('/')) {
+    "back" -> "back"
+    "home" -> "home"
+    "recent_apps" -> "recents"
+    else -> when (desc.trim().lowercase()) {
+        "back", "назад" -> "back"
+        "home", "домой", "главный экран" -> "home"
+        "recents", "recent apps", "overview", "недавние", "обзор", "недавние приложения" -> "recents"
+        else -> null
+    }
+}
+
 data class Target(
     val mode: String = "point", // point | image | element | text | color
     val image: String = "",
@@ -72,7 +85,7 @@ data class Stroke(val points: List<IntArray>) {
 
 data class Step(
     val id: String = newId(),
-    val type: String = "gesture", // gesture|text|wait|waitFor|back|home|launch|coinsBefore|coinsAfter
+    val type: String = "gesture", // gesture|text|wait|waitFor|back|home|recents|launch|coinsBefore|coinsAfter
     val name: String = "",
     val target: Target? = null,
     val strokes: List<Stroke> = emptyList(),

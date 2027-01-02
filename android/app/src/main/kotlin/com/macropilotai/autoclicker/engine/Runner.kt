@@ -237,7 +237,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             val s = steps[j]
             if (isFieldTap(steps, j) || s.type == "if") return null
             if (s.target?.visual == true && !s.soft) return s.target
-            if (s.type == "gesture" || s.type == "text") return null
+            if (s.type in setOf("gesture", "text", "back", "home", "recents")) return null
         }
         return null
     }
@@ -292,7 +292,7 @@ class Runner(private val device: Device, scenario: Scenario, private val onLearn
             "text" -> textStep(step, inBranch)
             "wait" -> waitInterruptible(step.delayMs.toLong(), inBranch)
             "waitFor" -> step.target?.let { await(step, it, inBranch) }
-            "back", "home" -> device.key(step.type)
+            "back", "home", "recents" -> device.key(step.type)
             "launch" -> device.launch(step.value)
             "waitGone" -> awaitGone(step, next, inBranch)
             "if" -> {
